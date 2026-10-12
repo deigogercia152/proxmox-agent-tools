@@ -10,7 +10,7 @@ WORKDIR /app
 COPY pyproject.toml ./
 
 # Generar el lockfile e instalar las dependencias a nivel de sistema
-RUN uv lock && uv pip install --system -r pyproject.toml
+RUN uv pip install --system -r pyproject.toml
 
 # Copiar el resto del código
 COPY main.py .
