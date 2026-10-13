@@ -1,0 +1,52 @@
+name: infra-brain
+
+# Shared hardening for the two services that talk to Proxmox and the vault.
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp"]
+  # No docker socket and no mount of this repository: the AI cannot change its own tools.
+
+services:
+  open-webui:
+    # Pin a release tag you have tested instead of :main.
+    image: ghcr.io/open-webui/open-webui:${OPEN_WEBUI_TAG:-main}
+    container_name: open-webui
+    restart: unless-stopped
+    ports:
+      - "3000:8080"
+    volumes:
+      - ./open-webui-data:/app/backend/data
+    environment:
+      # Bound the confirmation dialogs; an unanswered dialog is treated as a refusal.
+      WEBSOCKET_EVENT_CALLER_TIMEOUT: "300"
+    networks: [tools]
+
+  tools-server:
+    <<: *hardened
+    build: ./tools-server
+    container_name: tools-server
+    env_file: ./config/tools-server.env
+    volumes:
+      - ./vault/buenas-practicas:/data/guidelines:ro
+      - ./vault/documentacion:/data/docs:ro
+    # Not published: only reachable from open-webui as http://tools-server:8000.
+    networks: [tools]
+
+  executor:
+    <<: *hardened
+    build: ./executor
+    container_name: executor
+    # Owner of ./vault so nextcloudcmd can sync the notes the executor writes.
+    user: "${VAULT_UID:-1000}:${VAULT_GID:-1000}"
+    env_file: ./config/executor.env
+    volumes:
+      - ./vault/documentacion:/data/docs:rw
+    # Not published and NOT registered as a tool server in Open WebUI: only the native
+    # tool calls it as http://executor:8001 with EXECUTOR_API_KEY from its Valves.
+    networks: [tools]
+
+networks:
+  tools: {}
