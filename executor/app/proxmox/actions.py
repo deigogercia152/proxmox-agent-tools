@@ -90,8 +90,14 @@ class ActionService:
         if errors:
             raise PolicyViolation("; ".join(errors))
 
-    def _next_vmid(self) -> int:
+    def _vmid(self, requested: int | None) -> int:
+        """Use the VMID approved in the dry-run plan, or pick the first free one in the AI range."""
         used = {int(g["vmid"]) for g in self.guests() if "vmid" in g}
+        if requested is not None:
+            p = self._policy
+            if not p.vmid_min <= requested <= p.vmid_max or requested in p.protected_vmids or requested in used:
+                raise PolicyViolation(f"vmid {requested} is not a free VMID in {p.vmid_min}..{p.vmid_max}")
+            return requested
         for vmid in range(self._policy.vmid_min, self._policy.vmid_max + 1):
             if vmid not in used and vmid not in self._policy.protected_vmids:
                 return vmid
@@ -102,10 +108,10 @@ class ActionService:
         if req.template not in self._policy.lxc_templates:
             raise PolicyViolation(f"template must be one of {list(self._policy.lxc_templates)}")
         net = f"name=eth0,bridge={req.bridge},ip={req.ip}"
-        if req.gateway and req.ip != "dhcp":
+        if req.gateway:
             net += f",gw={req.gateway}"
         params = {
-            "vmid": self._next_vmid(),
+            "vmid": self._vmid(req.vmid),
             "hostname": req.hostname,
             "ostemplate": req.template,
             "cores": req.cores,
@@ -124,7 +130,7 @@ class ActionService:
         if req.iso not in self._policy.isos:
             raise PolicyViolation(f"iso must be one of {list(self._policy.isos)}")
         params = {
-            "vmid": self._next_vmid(),
+            "vmid": self._vmid(req.vmid),
             "name": req.name,
             "cores": req.cores,
             "memory": req.memory_mb,

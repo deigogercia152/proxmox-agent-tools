@@ -132,7 +132,11 @@ class Tools:
             return self._result(status, preview)
         if not await _confirm(event_call, title, _lines(preview["plan"])):
             return "The user rejected this action. Do not retry unless the user asks."
-        return self._result(*await self._call("POST", path, {**body, "dry_run": False}))
+        # Execute exactly the approved plan: pin the VMID shown in the dialog.
+        approved = {**body, "dry_run": False}
+        if "vmid" in preview["plan"] and "/power" not in path:
+            approved["vmid"] = preview["plan"]["vmid"]
+        return self._result(*await self._call("POST", path, approved))
 
     async def create_lxc(
         self,

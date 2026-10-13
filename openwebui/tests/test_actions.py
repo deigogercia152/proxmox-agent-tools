@@ -91,3 +91,12 @@ def test_doc_write_refused_without_permission_or_chat(tools):
     assert "did not allow" in result
     assert ("POST", "/docs/notes") not in [c[:2] for c in tools.calls]
     assert "inside a chat" in run(tools.create_doc_note("a.md", "x", __chat_id__=None))
+
+
+def test_create_executes_the_vmid_shown_in_the_dialog(tools):
+    tools.responses[("POST", "/proxmox/lxc")] = (200, {"plan": {"vmid": 1002, "hostname": "x"}})
+    run(tools.create_lxc("x", "t", "s", "b", __event_call__=Dialog(True)))
+    dry, execute = (c[2] for c in tools.calls)
+    assert "vmid" not in dry
+    assert execute["vmid"] == 1002
+    assert execute["dry_run"] is False

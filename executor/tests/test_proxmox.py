@@ -149,3 +149,32 @@ def test_requires_api_key(env):
 def test_not_configured_is_503(tmp_path):
     client = TestClient(create_app(Settings(api_key=KEY, docs_dir=tmp_path)))
     assert client.get("/proxmox/policy", headers=AUTH).status_code == 503
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"gateway": "192.168.20.1"},  # gateway with dhcp would be silently dropped
+        {"ip": "192.168.20.15"},  # missing prefix
+        {"ip": "fd00::15/64"},  # IPv6 belongs in ip6=, not ip=
+    ],
+)
+def test_create_lxc_rejects_ambiguous_network(env, override):
+    client, writer = env
+    assert client.post("/proxmox/lxc", json={**LXC, **override}, headers=AUTH).status_code == 422
+    assert writer.calls == []
+
+
+def test_create_lxc_static_ip_with_gateway(env):
+    client, writer = env
+    client.post("/proxmox/lxc", json={**LXC, "ip": "192.168.20.15/24", "gateway": "192.168.20.1"}, headers=AUTH)
+    assert writer.calls[0][2]["net0"] == "name=eth0,bridge=vmbr1,ip=192.168.20.15/24,gw=192.168.20.1"
+
+
+def test_create_lxc_keeps_the_approved_vmid(env):
+    client, writer = env
+    client.post("/proxmox/lxc", json={**LXC, "vmid": 1003}, headers=AUTH)
+    assert writer.calls[0][2]["vmid"] == 1003
+    for vmid in (1000, 1001, 999, 2000):  # used, protected, below and above the AI range
+        assert client.post("/proxmox/lxc", json={**LXC, "vmid": vmid}, headers=AUTH).status_code == 422
+    assert len(writer.calls) == 1
