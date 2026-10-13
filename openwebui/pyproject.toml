@@ -1,0 +1,16 @@
+[project]
+name = "infra-brain-openwebui-tool"
+version = "1.0.0"
+description = "Open WebUI native tool for human-confirmed Infra-Brain writes (tests only; the tool is pasted into Open WebUI)"
+requires-python = ">=3.11"
+dependencies = [
+    "aiohttp>=3.9",
+    "pydantic>=2",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
