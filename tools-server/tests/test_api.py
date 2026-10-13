@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import Settings, load_settings
 from app.main import create_app
-from app.proxmox.reader import GuestNotFound
+from app.proxmox.reader import GuestExecUnavailable, GuestNotFound
 
 KEY = "k" * 40
 AUTH = {"Authorization": f"Bearer {KEY}"}
@@ -32,6 +32,9 @@ class FakeReader:
         if not upid.startswith("UPID:"):
             raise ValueError("Invalid UPID")
         return {"status": "stopped", "exitstatus": "OK"}
+
+    def read_guest_internals(self, vmid, command):
+        return {"vmid": vmid, "command": command, "stdout": "eth0"}
 
 
 def _settings(tmp_path: Path) -> Settings:
@@ -105,6 +108,37 @@ def test_list_and_get_guest(client):
     assert guest.status_code == 200
     assert guest.json()["config"] == {"cores": 2}
     assert client.get("/tools/get_guest", params={"vmid": 999}, headers=AUTH).status_code == 404
+
+
+def test_read_guest_internals_is_documented_and_routed(client):
+    response = client.get(
+        "/tools/read_guest_internals",
+        params={"vmid": 101, "command": "ip a"},
+        headers=AUTH,
+    )
+    assert response.status_code == 200
+    assert response.json()["stdout"] == "eth0"
+
+    openapi = client.get("/openapi.json", headers=AUTH).json()
+    parameter = next(
+        p for p in openapi["paths"]["/tools/read_guest_internals"]["get"]["parameters"]
+        if p["name"] == "command"
+    )
+    assert "allowlisted read-only command" in parameter["description"]
+
+
+def test_lxc_guest_inspection_returns_not_implemented(tmp_path):
+    class LxcReader(FakeReader):
+        def read_guest_internals(self, vmid, command):
+            raise GuestExecUnavailable("Native LXC exec is unavailable")
+
+    client = TestClient(create_app(_settings(tmp_path), reader=LxcReader()))
+    response = client.get(
+        "/tools/read_guest_internals",
+        params={"vmid": 101, "command": "ip a"},
+        headers=AUTH,
+    )
+    assert response.status_code == 501
 
 
 def test_task_status_validates_upid(client):

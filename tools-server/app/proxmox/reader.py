@@ -1,5 +1,8 @@
-"""Read-only view of the Proxmox cluster. The token used here must only hold PVEAuditor."""
+"""Read-only Proxmox access, with allowlisted guest inspection through the QEMU agent."""
 
+import re
+import shlex
+import time
 from typing import Any, Protocol
 
 from proxmoxer import ProxmoxAPI
@@ -11,21 +14,102 @@ class GuestNotFound(Exception):
     pass
 
 
+class GuestExecUnavailable(Exception):
+    pass
+
+
+class GuestCommandTimeout(Exception):
+    pass
+
+
 class ProxmoxReader(Protocol):
     def cluster_overview(self) -> dict[str, Any]: ...
     def list_guests(self) -> list[dict[str, Any]]: ...
     def get_guest(self, vmid: int) -> dict[str, Any]: ...
     def get_task_status(self, upid: str) -> dict[str, Any]: ...
+    def read_guest_internals(self, vmid: int, command: str) -> dict[str, Any]: ...
 
 
 _GUEST_FIELDS = ("vmid", "name", "type", "node", "status", "pool", "maxcpu", "maxmem", "maxdisk", "uptime", "tags")
 _NODE_FIELDS = ("node", "status", "cpu", "maxcpu", "mem", "maxmem", "uptime")
 _NET_FIELDS = ("iface", "type", "active", "cidr", "gateway", "bridge_ports", "bridge_vlan_aware", "comments")
 _STORAGE_FIELDS = ("storage", "type", "content", "active", "shared", "used", "total")
+_COMMAND_TIMEOUT_SECONDS = 30
+_COMMAND_POLL_INTERVAL_SECONDS = 0.25
+_MAX_COMMAND_LENGTH = 512
+_SAFE_ARGUMENT = re.compile(r"^[A-Za-z0-9_./:=,@+-]+$")
+_SAFE_CAT_PATHS = {
+    "/etc/hostname",
+    "/etc/hosts",
+    "/etc/issue",
+    "/etc/os-release",
+    "/etc/resolv.conf",
+    "/proc/cpuinfo",
+    "/proc/loadavg",
+    "/proc/meminfo",
+    "/proc/mounts",
+    "/proc/uptime",
+    "/proc/version",
+}
 
 
 def _pick(item: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
     return {k: item[k] for k in fields if k in item}
+
+
+def _validate_guest_command(command: str) -> list[str]:
+    if not command or len(command) > _MAX_COMMAND_LENGTH:
+        raise ValueError(f"Command must be between 1 and {_MAX_COMMAND_LENGTH} characters")
+    if any(char in command for char in "|><;&`$\\\n\r"):
+        raise ValueError("Shell operators, escapes, and control characters are not allowed")
+
+    try:
+        argv = shlex.split(command)
+    except ValueError as exc:
+        raise ValueError("Invalid command quoting") from exc
+
+    if not argv:
+        raise ValueError("Command cannot be empty")
+
+    executable, *args = argv
+    if executable == "cat":
+        valid = bool(args) and all(arg in _SAFE_CAT_PATHS for arg in args)
+    elif executable == "ls":
+        valid = all(
+            arg in {"-a", "-l", "-la", "-al", "-d", "--all", "--almost-all", "--directory", "--classify"}
+            or (
+                _SAFE_ARGUMENT.fullmatch(arg)
+                and not arg.startswith("-")
+                and ".." not in arg.split("/")
+            )
+            for arg in args
+        )
+    elif executable == "ip":
+        valid = args in (["a"], ["addr"], ["address"], ["-br", "a"], ["-br", "addr"], ["-br", "address"])
+    elif executable == "docker":
+        valid = bool(args) and args[0] == "ps" and all(
+            arg in {"-a", "--all", "-q"} for arg in args[1:]
+        )
+    elif executable == "uname":
+        valid = args in ([], ["-a"])
+    elif executable == "df":
+        valid = all(
+            arg in {"-h", "--human-readable", "-T"}
+            or (
+                _SAFE_ARGUMENT.fullmatch(arg)
+                and not arg.startswith("-")
+                and ".." not in arg.split("/")
+            )
+            for arg in args
+        )
+    elif executable == "free":
+        valid = args in ([], ["-h"], ["--human"])
+    else:
+        valid = False
+
+    if not valid:
+        raise ValueError("Command or arguments are not in the read-only allowlist")
+    return argv
 
 
 class ProxmoxApiReader:
@@ -74,3 +158,37 @@ class ProxmoxApiReader:
         if len(parts) < 3 or parts[0] != "UPID":
             raise ValueError("Invalid UPID")
         return self._api.nodes(parts[1]).tasks(upid).status.get()
+
+    def read_guest_internals(self, vmid: int, command: str) -> dict[str, Any]:
+        argv = _validate_guest_command(command)
+        guest = next((g for g in self.list_guests() if g.get("vmid") == vmid), None)
+        if guest is None:
+            raise GuestNotFound(f"Guest {vmid} not found")
+
+        kind, node = guest["type"], guest["node"]
+        if kind == "lxc":
+            raise GuestExecUnavailable(
+                "The Proxmox VE native API does not currently provide an LXC exec endpoint"
+            )
+        if kind != "qemu":
+            raise ValueError(f"Unsupported guest type: {kind}")
+
+        agent = self._api.nodes(node).qemu(vmid).agent
+        execution = agent.exec.post(command=argv)
+        pid = execution["pid"]
+        deadline = time.monotonic() + _COMMAND_TIMEOUT_SECONDS
+
+        while time.monotonic() < deadline:
+            status = agent("exec-status").get(pid=pid)
+            if status.get("exited"):
+                return {
+                    "vmid": vmid,
+                    "type": kind,
+                    "command": argv,
+                    "exitcode": status.get("exitcode"),
+                    "stdout": status.get("out-data", ""),
+                    "stderr": status.get("err-data", ""),
+                }
+            time.sleep(_COMMAND_POLL_INTERVAL_SECONDS)
+
+        raise GuestCommandTimeout(f"Command did not finish within {_COMMAND_TIMEOUT_SECONDS} seconds")

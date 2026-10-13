@@ -7,8 +7,9 @@ The AI reads the whole cluster but can only change guests inside the `ai-managed
 Run on a Proxmox node shell as `root`. Replace `100` with the VMID of the `management` VM and `vmbr1` / `local-lvm` / `local` with your bridge and storages.
 
 ```bash
-MGMT_VMID=100
+MGMT_VMID=105
 BRIDGE=vmbr1
+GUEST_VMID=101
 
 # 1. Pool for everything the AI creates
 pveum pool add ai-managed --comment "Guests managed by Infra-Brain"
@@ -28,9 +29,16 @@ pveum acl modify /storage/local-lvm --users infra-brain@pve --roles PVEDatastore
 pveum acl modify /storage/local --users infra-brain@pve --roles PVEDatastoreUser
 pveum acl modify /sdn/zones/localnetwork/$BRIDGE --users infra-brain@pve --roles PVESDNUser
 
-# 5. Read token -> tools-server (PVEAuditor only)
+# 5. Read token -> tools-server (PVEAuditor plus narrowly scoped VM guest inspection)
 pveum user token add infra-brain@pve read --privsep 1
 pveum acl modify / --tokens 'infra-brain@pve!read' --roles PVEAuditor
+
+# QEMU Guest Agent exec requires VM.GuestAgent.Unrestricted, not VM.Monitor.
+# Grant it only on VMs that the tool should inspect. It is unrestricted at the
+# Proxmox API level; the tools-server's command allowlist is an additional fence.
+pveum role add InfraBrainGuestInspect --privs "VM.GuestAgent.Unrestricted"
+pveum acl modify /vms/$GUEST_VMID --users infra-brain@pve --roles InfraBrainGuestInspect
+pveum acl modify /vms/$GUEST_VMID --tokens 'infra-brain@pve!read' --roles InfraBrainGuestInspect
 
 # 6. Write token -> executor (pool, storages and bridge only)
 pveum user token add infra-brain@pve exec --privsep 1
@@ -57,7 +65,9 @@ pveum user permissions 'infra-brain@pve!read' --path /                 # expect:
 
 | Topic | Decision |
 |-------|----------|
-| Read token | `PVEAuditor` on `/`: lists nodes, network, storage, pools, guests and configs. No write privilege. |
+| Read token | `PVEAuditor` on `/`: lists nodes, network, storage, pools, guests and configs. For QEMU guest commands, add `VM.GuestAgent.Unrestricted` using `InfraBrainGuestInspect` only on explicitly approved `/vms/<VMID>` paths for both the user and the privilege-separated token. |
+| Guest inspection | The native QEMU Guest Agent `exec` and `exec-status` endpoints require `VM.GuestAgent.Unrestricted`. `VM.Monitor` is not the required privilege. The application further restricts commands to a Python allowlist, but the Proxmox permission itself permits arbitrary QEMU Guest Agent commands; protect the token accordingly. |
+| LXC inspection | The [Proxmox VE API Viewer](https://pve.proxmox.com/pve-docs/api-viewer/) does not expose a native LXC `exec` endpoint. `read_guest_internals` returns HTTP 501 for LXC rather than using SSH or a host-side command. There is no LXC exec privilege to add for this API route. |
 | Write token | Only on `/pool/ai-managed`, the allowed storages and the allowed bridge. Guests outside the pool do not exist for it. |
 | Management VM | Never in `ai-managed`, `NoAccess` for the write token, and listed in `PROTECTED_VMIDS` (third fence). |
 | Network | Put `ALLOWED_BRIDGES` on a bridge/VLAN separated from the management VM, so new guests cannot reach it. |
@@ -70,3 +80,4 @@ pveum user permissions 'infra-brain@pve!read' --path /                 # expect:
 - [ ] `management` VM is not a member of `ai-managed`.
 - [ ] `pveum user permissions` for the write token on the management VM shows nothing.
 - [ ] Both tokens were created with `--privsep 1`.
+- [ ] The read token has `VM.GuestAgent.Unrestricted` only on the approved VMIDs, if guest inspection is needed.
