@@ -1,0 +1,58 @@
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from .reader import GuestNotFound, ProxmoxReader
+
+log = logging.getLogger("tools-server.proxmox")
+
+
+def build_router(reader: ProxmoxReader | None) -> APIRouter:
+    router = APIRouter(prefix="/tools", tags=["proxmox"])
+
+    def proxmox() -> ProxmoxReader:
+        if reader is None:
+            raise HTTPException(status_code=503, detail="Proxmox is not configured")
+        return reader
+
+    def _upstream(call):
+        try:
+            return call()
+        except GuestNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:  # proxmoxer/requests errors must not leak internals
+            log.exception("Proxmox call failed")
+            raise HTTPException(status_code=502, detail="Proxmox API call failed") from exc
+
+    @router.get("/get_cluster_overview", operation_id="get_cluster_overview", summary="Proxmox cluster overview")
+    def get_cluster_overview(px: ProxmoxReader = Depends(proxmox)):
+        """
+        Return the Proxmox version, every node with its network interfaces and storage,
+        and the resource pools with their members. Start here to document the server.
+        """
+        return _upstream(px.cluster_overview)
+
+    @router.get("/list_guests", operation_id="list_guests", summary="List Proxmox VMs and LXCs")
+    def list_guests(px: ProxmoxReader = Depends(proxmox)):
+        """List every VM (qemu) and container (lxc) in the cluster with node, status, pool and resources."""
+        return {"guests": _upstream(px.list_guests)}
+
+    @router.get("/get_guest", operation_id="get_guest", summary="Get status and config of a guest")
+    def get_guest(
+        vmid: int = Query(..., ge=100, description="Proxmox VMID of the VM or LXC."),
+        px: ProxmoxReader = Depends(proxmox),
+    ):
+        """Return the live status and the configuration of one VM or LXC."""
+        return _upstream(lambda: px.get_guest(vmid))
+
+    @router.get("/get_task_status", operation_id="get_task_status", summary="Get a Proxmox task status")
+    def get_task_status(
+        upid: str = Query(..., max_length=256, description="Task UPID returned by a Proxmox action."),
+        px: ProxmoxReader = Depends(proxmox),
+    ):
+        """Return the status (running/stopped) and exit status of a Proxmox task."""
+        return _upstream(lambda: px.get_task_status(upid))
+
+    return router
