@@ -225,6 +225,11 @@ __pycache__/
 .env
 uv.lock
 
+*.atl
+*odd
+
+.codegraph
+
 # infra-brain runtime data (lives next to the repo on the management VM)
 vault/
 open-webui-data/
