@@ -39,7 +39,10 @@ class ProxmoxApiWriter:
         )
 
     def pool_guests(self, pool: str) -> list[dict[str, Any]]:
-        members = self._api.pools(pool).get().get("members", [])
+        # GET /pools?poolid= (GET /pools/{poolid} is deprecated since PVE 8.1).
+        result = self._api.pools.get(poolid=pool)
+        entry = result[0] if isinstance(result, list) and result else result
+        members = entry.get("members", []) if isinstance(entry, dict) else []
         return [m for m in members if m.get("type") in ("qemu", "lxc")]
 
     def create_lxc(self, node: str, params: dict[str, Any]) -> str:

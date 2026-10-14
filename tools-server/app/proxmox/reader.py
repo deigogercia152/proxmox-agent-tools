@@ -57,6 +57,14 @@ def _pick(item: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
     return {k: item[k] for k in fields if k in item}
 
 
+def pool_members(api: Any, poolid: str) -> list[dict[str, Any]]:
+    """Members of one pool. GET /pools/{poolid} is deprecated since PVE 8.1 (404 on newer
+    releases); GET /pools?poolid= returns a one-element list with the members."""
+    result = api.pools.get(poolid=poolid)
+    pool = result[0] if isinstance(result, list) and result else result
+    return pool.get("members", []) if isinstance(pool, dict) else []
+
+
 def _validate_guest_command(command: str) -> list[str]:
     if not command or len(command) > _MAX_COMMAND_LENGTH:
         raise ValueError(f"Command must be between 1 and {_MAX_COMMAND_LENGTH} characters")
@@ -131,10 +139,13 @@ class ProxmoxApiReader:
                 entry["network"] = [_pick(n, _NET_FIELDS) for n in api_node.network.get()]
                 entry["storage"] = [_pick(s, _STORAGE_FIELDS) for s in api_node.storage.get()]
             nodes.append(entry)
-        pools = [
-            {"poolid": p["poolid"], "members": [m.get("vmid") for m in self._api.pools(p["poolid"]).get().get("members", [])]}
-            for p in self._api.pools.get()
-        ]
+        pools = []
+        for p in self._api.pools.get():
+            try:
+                members = [m.get("vmid") for m in pool_members(self._api, p["poolid"]) if "vmid" in m]
+                pools.append({"poolid": p["poolid"], "members": members})
+            except Exception as exc:  # one unreadable pool must not hide the rest of the overview
+                pools.append({"poolid": p["poolid"], "error": type(exc).__name__})
         return {"version": self._api.version.get(), "nodes": nodes, "pools": pools}
 
     def list_guests(self) -> list[dict[str, Any]]:

@@ -81,3 +81,25 @@ def test_lxc_exec_is_reported_as_unsupported_by_native_api():
 
     with pytest.raises(GuestExecUnavailable, match="does not currently provide an LXC exec endpoint"):
         reader.read_guest_internals(101, "ip a")
+
+
+def test_cluster_overview_reads_pools_with_the_query_endpoint():
+    reader = object.__new__(ProxmoxApiReader)
+    reader._api = Mock()
+    reader._api.nodes.get.return_value = []
+    reader._api.version.get.return_value = {"version": "9.0"}
+
+    def pools_get(**params):
+        if not params:
+            return [{"poolid": "ai-managed"}, {"poolid": "broken"}]
+        if params["poolid"] == "broken":
+            raise RuntimeError("403")
+        return [{"poolid": "ai-managed", "members": [{"vmid": 1000, "type": "lxc"}, {"id": "storage/pve/local"}]}]
+
+    reader._api.pools.get.side_effect = pools_get
+
+    overview = reader.cluster_overview()
+
+    # The deprecated GET /pools/{poolid} is never called.
+    reader._api.pools.assert_not_called()
+    assert overview["pools"] == [{"poolid": "ai-managed", "members": [1000]}, {"poolid": "broken", "error": "RuntimeError"}]
