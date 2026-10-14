@@ -20,7 +20,10 @@ approve ─▶ hash + bytes on disk verified ─▶ snapshots ─▶ apply (stop
 | Bundle | The playbook, its `files/` and `templates/`, a copy of `iac/roles`, a fixed `ansible.cfg`, encrypted secrets, and an inventory with **only** allowed targets and the runner's connection settings. Every byte is covered by the hash. |
 | Dialog | Shows the tier, targets, hash, changed tasks with diffs and the doc diff. Flagged separately: tasks check mode cannot predict (`shell`, `command`, `raw`, `script`), host-tier plans, and a failed rehearsal. |
 | Approve | Accepted only for a `checked` plan, only with its exact hash, and only if the bundle still hashes to it. One apply runs at a time. |
-| Apply | `any_errors_fatal`: the first failure stops everything. Continuing or undoing needs a new plan. |
+| Snapshots | Before apply, each VM/LXC target gets a Proxmox snapshot `ib-<plan id>` (disk only). Guests whose storage cannot snapshot are listed in the dialog. The host has no snapshot: `/etc/network/interfaces`, `/etc/default/grub`, `/etc/kernel/cmdline`, `/etc/modules`, `/etc/fstab` and `/etc/hosts` are copied into the plan directory first. If a snapshot fails, nothing is applied. |
+| Apply | `any_errors_fatal`: the first failure stops everything. Continuing needs a new plan. |
+| Health checks | `health_checks` (`target`, `port`, `path`, `expect_status`) run through `http_check` after apply. A failing check ends the plan as `applied_unhealthy`. |
+| Rollback | `rollback_plan(id)` shows the snapshots in a dialog and, after OK, rolls the guests back. The host is never rolled back automatically: restore its backed-up files with a new plan. |
 | Revisions | Each new version is a new bundle with a new hash and gets a new rehearsal. `revises=<id>` marks the old plan as superseded. |
 
 ## What the filter refuses

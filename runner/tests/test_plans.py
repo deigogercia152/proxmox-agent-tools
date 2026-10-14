@@ -88,12 +88,36 @@ class FakeSecrets:
         return "".join(f"{r}: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  00\n" for r in sorted(refs)), sorted(refs)
 
 
+class FakeHooks:
+    def __init__(self):
+        self.events = []
+        self.fail_snapshot = False
+
+    def plan_snapshots(self, targets):
+        return [t.name for t in targets], []
+
+    def snapshot(self, plan_id, targets):
+        if self.fail_snapshot:
+            raise RuntimeError("Snapshot of media failed, nothing was applied")
+        self.events.append("snapshot")
+        return [{"target": t.name, "vmid": t.vmid, "snapshot": f"ib-{plan_id}"} for t in targets]
+
+    def rollback(self, taken):
+        self.events.append("rollback")
+        return [{**t, "ok": True} for t in taken]
+
+    def health(self, checks):
+        self.events.append("health")
+        return [{**c, "ok": c["port"] != 9999} for c in checks]
+
+
 @pytest.fixture
 def env(tmp_path):
     vault = tmp_path / "vault"
     (vault / "documentacion").mkdir(parents=True)
     (vault / "buenas-practicas").mkdir()
-    ansible, recorded = FakeAnsible(), []
+    ansible, recorded, hooks = FakeAnsible(), [], FakeHooks()
+    ansible.hooks = hooks
     plans = PlanService(
         data_dir=tmp_path / "runner",
         inventory=lambda: Inventory(parse_inventory(INVENTORY), (105,), ("10.0.0.5",)),
@@ -104,6 +128,7 @@ def env(tmp_path):
         protected_addresses=("10.0.0.5",),
         recorder=lambda plan_id, root, state: recorded.append(plan_id) or f"plans/{plan_id}",
         background=False,
+        hooks=hooks,
     )
     client = TestClient(create_app(Settings(api_key=KEY, vault_dir=vault), plans=plans))
     return client, ansible, vault, tmp_path / "runner" / "plans", recorded
@@ -209,3 +234,42 @@ def test_host_plans_are_highlighted_and_need_a_phase(env):
 def test_plans_need_the_write_key(env):
     client, _, _, _, _ = env
     assert client.post("/plans", json={"title": "x", "playbook": "y"}).status_code == 401
+
+
+def test_snapshot_comes_before_apply_and_health_after(env):
+    client, ansible, _, _, _ = env
+    plan = _propose(client, health_checks=[{"target": "media", "port": 8080}]).json()
+    assert "Snapshots before apply: media" in plan["dialog"]
+    done = client.post(f"/plans/{plan['id']}/approve", json={"hash": plan["hash"]}, headers=AUTH).json()
+    assert ansible.hooks.events == ["snapshot", "health"]
+    assert done["snapshots_taken"][0]["snapshot"] == f"ib-{plan['id']}"
+    assert done["status"] == "applied"
+
+
+def test_a_failed_snapshot_means_nothing_is_applied(env):
+    client, ansible, _, _, _ = env
+    ansible.hooks.fail_snapshot = True
+    plan = _propose(client).json()
+    done = client.post(f"/plans/{plan['id']}/approve", json={"hash": plan["hash"]}, headers=AUTH).json()
+    assert done["status"] == "failed" and "nothing was applied" in done["error"]
+    assert [check for _, check in ansible.calls] == [True]
+
+
+def test_unhealthy_services_are_reported(env):
+    client, _, _, _, _ = env
+    plan = _propose(client, health_checks=[{"target": "media", "port": 9999}]).json()
+    done = client.post(f"/plans/{plan['id']}/approve", json={"hash": plan["hash"]}, headers=AUTH).json()
+    assert done["status"] == "applied_unhealthy"
+
+
+def test_rollback_shows_the_snapshots_and_needs_the_plan_hash(env):
+    client, ansible, _, _, _ = env
+    plan = _propose(client).json()
+    assert client.get(f"/plans/{plan['id']}/rollback", headers=AUTH).status_code == 409  # nothing applied yet
+    client.post(f"/plans/{plan['id']}/approve", json={"hash": plan["hash"]}, headers=AUTH)
+    preview = client.get(f"/plans/{plan['id']}/rollback", headers=AUTH).json()
+    assert f"ib-{plan['id']}" in preview["dialog"]
+    wrong = client.post(f"/plans/{plan['id']}/rollback", json={"hash": "0" * 64}, headers=AUTH)
+    assert wrong.status_code == 409 and "rollback" not in ansible.hooks.events
+    done = client.post(f"/plans/{plan['id']}/rollback", json={"hash": preview["hash"]}, headers=AUTH).json()
+    assert done["status"] == "rolled_back"

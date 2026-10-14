@@ -360,3 +360,24 @@ class Tools:
             return self._result(status, plan)
         plan.pop("dialog", None)
         return json.dumps({"ok": True, **plan}, ensure_ascii=False)
+
+    async def rollback_plan(self, plan_id: str, __event_call__: EventCall = None, __event_emitter__: EventEmitter = None) -> str:
+        """
+        Roll the guests of an applied or failed plan back to the snapshots taken right before it.
+        Everything changed on those guests since then is lost; the Proxmox host is never rolled back.
+        The user must confirm the list of snapshots in a dialog.
+        :param plan_id: Plan id returned by propose_plan.
+        """
+        status, preview = await self._call("GET", f"/plans/{plan_id}/rollback")
+        if status >= 400:
+            return self._result(status, preview)
+        if not await _confirm(__event_call__, f"Roll back plan {plan_id}?", preview["dialog"]):
+            return "The user rejected the rollback. Nothing changed."
+        await self._status(__event_emitter__, f"Rolling back plan {plan_id}...")
+        status, plan = await self._call(
+            "POST", f"/plans/{plan_id}/rollback", {"hash": preview["hash"]}, self.valves.plan_apply_timeout_seconds
+        )
+        await self._status(__event_emitter__, f"Plan {plan_id}: {plan.get('status', 'error')}.", done=True)
+        if status >= 400:
+            return self._result(status, plan)
+        return json.dumps({"ok": plan["status"] == "rolled_back", "status": plan["status"], "rollback": plan.get("rollback")})

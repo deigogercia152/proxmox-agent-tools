@@ -45,6 +45,7 @@ class Hooks(Protocol):
 
     def plan_snapshots(self, targets: list[Target]) -> tuple[list[str], list[str]]: ...
     def snapshot(self, plan_id: str, targets: list[Target]) -> list[dict[str, Any]]: ...
+    def rollback(self, taken: list[dict[str, Any]]) -> list[dict[str, Any]]: ...
     def health(self, checks: list[dict[str, Any]]) -> list[dict[str, Any]]: ...
 
 
@@ -53,6 +54,9 @@ class NoHooks:
         return [], []
 
     def snapshot(self, plan_id, targets):
+        return []
+
+    def rollback(self, taken):
         return []
 
     def health(self, checks):
@@ -141,7 +145,7 @@ class PlanService:
     def _mark_interrupted(self) -> None:
         for path in self._dir.glob("*/state.json"):
             state = json.loads(path.read_text(encoding="utf-8"))
-            if state.get("status") == "applying":
+            if state.get("status") in ("applying", "rolling_back"):
                 state.update(status="interrupted", error="The runner restarted during apply; check the targets.")
                 self._save(state)
 
@@ -284,7 +288,11 @@ class PlanService:
                 raise PlanConflict("The approved hash does not match this plan. Nothing was applied.")
             if bundle.digest(self._dir / plan_id / "bundle") != state["hash"]:
                 raise PlanConflict("The plan bundle changed on disk after the rehearsal. Nothing was applied.")
-            busy = [p.parent.name for p in self._dir.glob("*/state.json") if '"applying"' in p.read_text()]
+            busy = [
+                p.parent.name
+                for p in self._dir.glob("*/state.json")
+                if '"applying"' in p.read_text() or '"rolling_back"' in p.read_text()
+            ]
             if busy:
                 raise PlanConflict(f"Plan {busy[0]} is still applying; wait for it to finish.")
             state.update(status="applying", approved_at=time.time())
@@ -294,6 +302,40 @@ class PlanService:
         else:
             self._apply(plan_id)
         return self.get(plan_id)
+
+    # --- rollback ------------------------------------------------------------------------
+
+    _ROLLBACKABLE = ("applied", "applied_unhealthy", "failed")
+
+    def rollback_preview(self, plan_id: str) -> dict[str, Any]:
+        state = self._load(plan_id)
+        taken = state.get("snapshots_taken") or []
+        if state["status"] not in self._ROLLBACKABLE or not taken:
+            raise PlanConflict(f"Plan {plan_id} ({state['status']}) has nothing to roll back.")
+        lines = [f"**Roll back plan {plan_id}: {state['title']}**", "Every change made since these snapshots is lost:"]
+        for entry in taken:
+            if "snapshot" in entry:
+                lines.append(f"- {entry['target']} (VMID {entry['vmid']}) -> snapshot `{entry['snapshot']}`")
+            else:
+                lines.append(f"- {entry['target']}: host, NOT rolled back (config backup in {entry.get('backup_dir')})")
+        return {"id": plan_id, "hash": state["hash"], "snapshots": taken, "dialog": "\n".join(lines)}
+
+    def rollback(self, plan_id: str, approved_hash: str) -> dict[str, Any]:
+        with self._lock:
+            state = self._load(plan_id)
+            if approved_hash != state["hash"]:
+                raise PlanConflict("The approved hash does not match this plan. Nothing was rolled back.")
+            if state["status"] not in self._ROLLBACKABLE or not state.get("snapshots_taken"):
+                raise PlanConflict(f"Plan {plan_id} ({state['status']}) has nothing to roll back.")
+            state["status"] = "rolling_back"
+            self._save(state)
+        try:
+            state["rollback"] = self._hooks.rollback(state["snapshots_taken"])
+            state["status"] = "rolled_back" if all(r.get("ok") or "snapshot" not in r for r in state["rollback"]) else "rollback_failed"
+        except Exception as exc:
+            state.update(status="rollback_failed", error=f"{type(exc).__name__}: {exc}")
+        self._save(state)
+        return self.view(state)
 
     def _apply(self, plan_id: str) -> None:
         state = self._load(plan_id)

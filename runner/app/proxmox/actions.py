@@ -22,6 +22,10 @@ class GuestNotInPool(PolicyViolation):
 
 
 class ProxmoxWriter(Protocol):
+    @property
+    def api(self) -> ProxmoxAPI:
+        return self._api
+
     def pool_guests(self, pool: str) -> list[dict[str, Any]]: ...
     def create_lxc(self, node: str, params: dict[str, Any]) -> str: ...
     def create_vm(self, node: str, params: dict[str, Any]) -> str: ...
@@ -37,6 +41,10 @@ class ProxmoxApiWriter:
             token_value=settings.pve_token_value,
             verify_ssl=settings.pve_verify_ssl,
         )
+
+    @property
+    def api(self) -> ProxmoxAPI:
+        return self._api
 
     def pool_guests(self, pool: str) -> list[dict[str, Any]]:
         # GET /pools?poolid= (GET /pools/{poolid} is deprecated since PVE 8.1).

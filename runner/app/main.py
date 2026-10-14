@@ -19,6 +19,7 @@ from .docs.writer import NoteWriter
 from .inventory.targets import Inventory
 from .plans import router as plans_router
 from .plans.ansible_cli import AnsibleCli
+from .plans.safety import ProxmoxSnapshots, SafetyHooks
 from .plans.secrets import SecretStore
 from .plans.service import PlanService, git_recorder
 from .proxmox import router as proxmox_router
@@ -33,7 +34,17 @@ def load_inventory(settings: Settings) -> Inventory:
     )
 
 
-def build_plans(settings: Settings, writer: NoteWriter) -> PlanService:
+def build_plans(settings: Settings, writer: NoteWriter, catalog: CatalogService | None) -> PlanService:
+    snapshots = None
+    if settings.pve_host:
+        snapshots = ProxmoxSnapshots(ProxmoxApiWriter(settings).api, settings.policy.protected_vmids)
+    hooks = SafetyHooks(
+        inventory=lambda: load_inventory(settings),
+        snapshots=snapshots,
+        transport=SshTransport(settings.ssh_dir / "diag_ssh_key", settings.ssh_dir / "known_hosts"),
+        catalog_run=catalog.run if catalog else None,
+        data_dir=settings.data_dir,
+    )
     return PlanService(
         data_dir=settings.data_dir,
         inventory=lambda: load_inventory(settings),
@@ -47,6 +58,7 @@ def build_plans(settings: Settings, writer: NoteWriter) -> PlanService:
         protected_addresses=settings.management_addresses,
         allow_pct_remote=settings.allow_pct_remote,
         recorder=git_recorder(settings.iac_dir),
+        hooks=hooks,
     )
 
 
@@ -74,7 +86,7 @@ def create_app(
     write = [Depends(bearer_key_guard(settings.api_key))]
     writer = NoteWriter(settings.vault_dir, settings.vault_folders)
     if plans is None and settings.read_key:  # production settings; tests inject their own
-        plans = build_plans(settings, writer)
+        plans = build_plans(settings, writer, catalog)
     app.include_router(
         docs_router.build_router(writer, grants or GrantStore(), settings.guidelines_folder), dependencies=write
     )

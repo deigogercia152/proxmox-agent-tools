@@ -179,3 +179,16 @@ def test_plan_files_must_be_json(tools):
     result = json.loads(run(tools.propose_plan("x", "- hosts: media", files_json="not json")))
     assert result["ok"] is False
     assert tools.calls == []
+
+
+def test_rollback_needs_confirmation_of_the_runner_snapshot_list(tools):
+    pid = "b" * 16
+    tools.responses[("GET", f"/plans/{pid}/rollback")] = (200, {"hash": "h" * 64, "dialog": "- media -> snapshot `ib-x`"})
+    tools.responses[("POST", f"/plans/{pid}/rollback")] = (200, {"status": "rolled_back", "rollback": []})
+    assert "rejected" in run(tools.rollback_plan(pid, __event_call__=Dialog(False)))
+    assert ("POST", f"/plans/{pid}/rollback") not in [c[:2] for c in tools.calls]
+    dialog = Dialog(True)
+    result = json.loads(run(tools.rollback_plan(pid, __event_call__=dialog)))
+    assert "ib-x" in dialog.prompts[0]["data"]["message"]
+    assert result["ok"] is True
+    assert tools.calls[-1][2] == {"hash": "h" * 64}
