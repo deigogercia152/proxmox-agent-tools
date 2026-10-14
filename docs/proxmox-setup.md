@@ -55,7 +55,7 @@ pveum acl modify /vms --tokens 'infra-brain@pve!exec' --roles InfraBrainSnapshot
 
 # 8. Explicit deny on the management VM for the write token (more specific path: wins over /vms)
 pveum acl modify /vms/$MGMT_VMID --tokens 'infra-brain@pve!exec' --roles NoAccess
-pveum acl modify /vms/$MGMT_VMID --users infra-brain@pve --roles NoAccess
+# Not on the user: the read token is user ∩ token, so a user-level NoAccess would also hide 105 from reads.
 ```
 
 Copy each token secret (shown once) into `config/tools-server.env` and `config/runner.env`.
@@ -78,7 +78,7 @@ pveum user permissions 'infra-brain@pve!read' --path /                 # expect:
 | LXC inspection | The [Proxmox VE API Viewer](https://pve.proxmox.com/pve-docs/api-viewer/) does not expose a native LXC `exec` endpoint. `read_guest_internals` returns HTTP 501 for LXC rather than using SSH or a host-side command. There is no LXC exec privilege to add for this API route. |
 | Write token | Only on `/pool/ai-managed`, the allowed storages and the allowed bridge. Guests outside the pool do not exist for it. |
 | Snapshots | `InfraBrainSnapshot` on `/vms` so plans can snapshot (and roll back) existing guests outside the pool, and new guests need no extra grant. Disk-only snapshots (`vmstate=0`) also work with PCI passthrough; storage support is checked per guest with the `feature` API. |
-| Management VM | Never in `ai-managed`, `NoAccess` for the user and the write token on `/vms/105` (more specific than `/vms`, so it wins), and listed in `PROTECTED_VMIDS` and `MANAGEMENT_ADDRESSES`. |
+| Management VM | Never in `ai-managed`, `NoAccess` for the write token on `/vms/105` (more specific than `/vms`, so it wins), and listed in `PROTECTED_VMIDS` and `MANAGEMENT_ADDRESSES`. |
 | Network | Put `ALLOWED_BRIDGES` on a bridge/VLAN separated from the management VM, so new guests cannot reach it. |
 | VMIDs | The runner picks VMIDs in `AI_VMID_MIN..AI_VMID_MAX`. Keep that range free of other guests. |
 
