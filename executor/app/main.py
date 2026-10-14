@@ -32,6 +32,7 @@ def create_app(
         redoc_url=None,
         openapi_url=None,
     )
-    app.include_router(docs_router.build_router(NoteWriter(settings.docs_dir), grants or GrantStore()))
+    writer = NoteWriter(settings.vault_dir, settings.vault_folders)
+    app.include_router(docs_router.build_router(writer, grants or GrantStore(), settings.guidelines_folder))
     app.include_router(proxmox_router.build_router(actions))
     return app

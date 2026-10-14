@@ -38,22 +38,15 @@ class FakeReader:
 
 
 def _settings(tmp_path: Path) -> Settings:
-    guidelines = tmp_path / "guidelines"
-    docs = tmp_path / "docs"
-    guidelines.mkdir()
+    vault = tmp_path / "vault"
+    guidelines = vault / "buenas-practicas"
+    docs = vault / "documentacion"
+    guidelines.mkdir(parents=True)
     docs.mkdir()
     (guidelines / "lxc.md").write_text("Use unprivileged LXC", encoding="utf-8")
     (docs / "nginx.md").write_text("nginx runs on 101", encoding="utf-8")
-    return Settings(
-        api_key=KEY,
-        guidelines_dir=guidelines,
-        docs_dir=docs,
-        pve_host="",
-        pve_user="",
-        pve_token_name="",
-        pve_token_value="",
-        pve_verify_ssl=True,
-    )
+    (docs / "mapa.canvas").write_text('{"nodes": [], "edges": []}', encoding="utf-8")
+    return Settings(api_key=KEY, vault_dir=vault)
 
 
 @pytest.fixture
@@ -67,25 +60,42 @@ def test_rejects_missing_and_wrong_key(client):
     assert client.get("/tools/list_guests", headers=wrong).status_code == 401
 
 
-def test_read_guidelines_and_docs_keep_previous_contract(client):
+def test_read_guidelines_and_docs_return_vault_root_paths(client):
     body = client.get("/tools/read_guidelines", params={"topic": "lxc"}, headers=AUTH).json()
-    assert body["files_found"] == ["lxc.md"]
+    assert body["files_found"] == ["buenas-practicas/lxc.md"]
     assert body["documents"][0]["content"] == "Use unprivileged LXC"
     body = client.get("/tools/read_docs", headers=AUTH).json()
-    assert body["files_found"] == ["nginx.md"]
+    assert body["files_found"] == ["documentacion/mapa.canvas", "documentacion/nginx.md"]
 
 
-def test_read_doc_note_returns_full_note_with_hash(client):
+@pytest.mark.parametrize(
+    ("note", "content"),
+    [
+        ("documentacion/nginx.md", "nginx runs on 101"),
+        ("documentacion/mapa.canvas", '{"nodes": [], "edges": []}'),
+        ("buenas-practicas/lxc.md", "Use unprivileged LXC"),
+    ],
+)
+def test_read_note_returns_full_note_with_hash(client, note, content):
     import hashlib
 
-    body = client.get("/tools/read_doc_note", params={"note": "nginx.md"}, headers=AUTH).json()
-    assert body["content"] == "nginx runs on 101"
-    assert body["sha256"] == hashlib.sha256(b"nginx runs on 101").hexdigest()
+    body = client.get("/tools/read_note", params={"note": note}, headers=AUTH).json()
+    assert body["file"] == note
+    assert body["content"] == content
+    assert body["sha256"] == hashlib.sha256(content.encode()).hexdigest()
 
 
-@pytest.mark.parametrize("note", ["../guidelines/lxc.md", "/etc/passwd.md", "missing.md", "nginx.txt"])
-def test_read_doc_note_rejects_escapes_and_unknown(client, note):
-    assert client.get("/tools/read_doc_note", params={"note": note}, headers=AUTH).status_code == 404
+@pytest.mark.parametrize(
+    "note",
+    ["documentacion/../x.md", "/etc/passwd.md", "documentacion/missing.md", "documentacion/nginx.txt", "nginx.md"],
+)
+def test_read_note_rejects_escapes_unknown_and_unprefixed(client, note):
+    assert client.get("/tools/read_note", params={"note": note}, headers=AUTH).status_code == 404
+
+
+def test_read_note_names_the_allowed_folders_for_legacy_paths(client):
+    detail = client.get("/tools/read_note", params={"note": "nginx.md"}, headers=AUTH).json()["detail"]
+    assert "documentacion/, buenas-practicas/" in detail
 
 
 def test_cluster_overview(client):
@@ -95,8 +105,9 @@ def test_cluster_overview(client):
 
 def test_missing_vault_dir_is_404(tmp_path):
     settings = _settings(tmp_path)
-    (settings.docs_dir / "nginx.md").unlink()
-    settings.docs_dir.rmdir()
+    import shutil
+
+    shutil.rmtree(settings.vault_dir / "documentacion")
     client = TestClient(create_app(settings, reader=FakeReader()))
     assert client.get("/tools/read_docs", headers=AUTH).status_code == 404
 

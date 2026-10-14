@@ -1,6 +1,14 @@
 import pytest
 
-from app.vault.reader import MAX_CHARS, VaultError, search_markdown
+from app.vault.reader import MAX_CHARS, VaultError, search_notes
+
+
+def search_markdown(base, topic):
+    """Search `base` as one folder of its parent vault, stripping the folder prefix for terse asserts."""
+    result = search_notes(base.parent, base.name, topic)
+    prefix = base.name + "/"
+    result["files_found"] = [f.removeprefix(prefix) for f in result["files_found"]]
+    return result
 
 
 def _write(path, text):
@@ -55,3 +63,14 @@ def test_truncates_total_output(tmp_path):
 def test_missing_directory_raises(tmp_path):
     with pytest.raises(VaultError):
         search_markdown(tmp_path / "missing", "")
+
+
+def test_returns_paths_from_the_vault_root_including_canvas(tmp_path):
+    _write(tmp_path / "documentacion" / "pve.md", "node")
+    _write(tmp_path / "documentacion" / "mapa.canvas", '{"nodes": [], "edges": []}')
+    _write(tmp_path / "documentacion" / "notes.txt", "ignored")
+    _write(tmp_path / "buenas-practicas" / "lxc.md", "other folder")
+
+    result = search_notes(tmp_path, "documentacion", "")
+
+    assert result["files_found"] == ["documentacion/mapa.canvas", "documentacion/pve.md"]

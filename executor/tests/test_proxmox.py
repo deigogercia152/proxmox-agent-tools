@@ -59,7 +59,7 @@ class FakeWriter:
 @pytest.fixture
 def env(tmp_path):
     writer = FakeWriter()
-    app = create_app(Settings(api_key=KEY, docs_dir=tmp_path), actions=ActionService(POLICY, writer))
+    app = create_app(Settings(api_key=KEY, vault_dir=tmp_path), actions=ActionService(POLICY, writer))
     return TestClient(app), writer
 
 
@@ -147,7 +147,7 @@ def test_requires_api_key(env):
 
 
 def test_not_configured_is_503(tmp_path):
-    client = TestClient(create_app(Settings(api_key=KEY, docs_dir=tmp_path)))
+    client = TestClient(create_app(Settings(api_key=KEY, vault_dir=tmp_path)))
     assert client.get("/proxmox/policy", headers=AUTH).status_code == 503
 
 

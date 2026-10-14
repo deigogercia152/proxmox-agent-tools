@@ -12,21 +12,32 @@ class GrantRequest(BaseModel):
     hours: int = Field(8, ge=1, le=MAX_HOURS)
 
 
-class CreateNote(BaseModel):
-    chat_id: str = _CHAT_ID
+class PreviewNote(BaseModel):
     note: str = Field(..., max_length=512)
     content: str
+
+
+class CreateNote(PreviewNote):
+    chat_id: str = _CHAT_ID
+    # Set by the native tool only after the user approved the diff of a guidelines write.
+    confirmed: bool = False
 
 
 class UpdateNote(CreateNote):
     expected_sha256: str = Field(..., min_length=64, max_length=64)
 
 
-def build_router(writer: NoteWriter, grants: GrantStore) -> APIRouter:
+def build_router(writer: NoteWriter, grants: GrantStore, guidelines_folder: str = "buenas-practicas") -> APIRouter:
     router = APIRouter(prefix="/docs", tags=["docs"])
 
-    def _require_grant(chat_id: str) -> None:
-        if not grants.is_active(chat_id):
+    def _require_permission(body: CreateNote) -> None:
+        folder = _guard(lambda: writer.folder_of(body.note))
+        if folder == guidelines_folder:
+            if not body.confirmed:
+                raise HTTPException(
+                    status_code=403, detail=f"Writes to {guidelines_folder}/ need the user's confirmation of the diff."
+                )
+        elif not grants.is_active(body.chat_id):
             raise HTTPException(status_code=403, detail="Doc writes are not allowed in this chat yet.")
 
     def _guard(call):
@@ -58,14 +69,20 @@ def build_router(writer: NoteWriter, grants: GrantStore) -> APIRouter:
         grants.revoke(chat_id)
         return {"chat_id": chat_id, "expires_at": None}
 
+    @router.post("/preview")
+    def preview_note(body: PreviewNote):
+        """Validate a write and return its diff; writes nothing."""
+        result = _guard(lambda: writer.preview(body.note, body.content))
+        return {**result, "needs_diff_confirmation": result["folder"] == guidelines_folder}
+
     @router.post("/notes")
     def create_note(body: CreateNote):
-        _require_grant(body.chat_id)
+        _require_permission(body)
         return _guard(lambda: writer.create(body.note, body.content))
 
     @router.put("/notes")
     def update_note(body: UpdateNote):
-        _require_grant(body.chat_id)
+        _require_permission(body)
         return _guard(lambda: writer.update(body.note, body.content, body.expected_sha256))
 
     return router

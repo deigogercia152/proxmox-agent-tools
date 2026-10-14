@@ -1,4 +1,8 @@
-"""Read access to the Obsidian vault folders synced by nextcloudcmd."""
+"""Read access to the Obsidian vault synced by nextcloudcmd.
+
+Every path returned or accepted is relative to the vault root and starts with its
+top folder, e.g. 'documentacion/servers/pve.md', exactly as the write tools expect it.
+"""
 
 import hashlib
 import re
@@ -6,6 +10,7 @@ from pathlib import Path, PurePosixPath
 
 MAX_CHARS = 20_000
 MAX_NOTE_CHARS = 200_000
+NOTE_SUFFIXES = (".md", ".canvas")
 
 # Nextcloud names conflicts like "note (conflicted copy 2026-10-13 101500).md".
 _CONFLICT_COPY = re.compile(r"\(conflicted copy", re.IGNORECASE)
@@ -38,16 +43,18 @@ def _load(path: Path) -> tuple[str, str]:
     return data.decode("utf-8"), hashlib.sha256(data).hexdigest()
 
 
-def search_markdown(base: Path, topic: str) -> dict:
-    """Return the content of the .md notes under `base` that match `topic`."""
+def search_notes(vault: Path, folder: str, topic: str) -> dict:
+    """Return the .md and .canvas notes under `vault/folder` that match `topic`."""
+    base = vault / folder
     if not base.is_dir():
-        raise VaultNotFound(f"Directory not found: {base}")
+        raise VaultNotFound(f"Directory not found: {folder}/")
 
-    root = base.resolve()
+    root = vault.resolve()
     topic_l = topic.strip().lower()
     results, used = [], 0
 
-    for path in sorted(root.rglob("*.md")):
+    paths = sorted(p for p in base.resolve().rglob("*") if p.suffix in NOTE_SUFFIXES)
+    for path in paths:
         if not is_visible_note(root, path):
             continue
         rel = path.relative_to(root)
@@ -72,12 +79,15 @@ def search_markdown(base: Path, topic: str) -> dict:
     }
 
 
-def read_note(base: Path, note: str) -> dict:
-    """Return one full note by its vault-relative path (e.g. 'services/nginx.md')."""
-    root = base.resolve()
+def read_note(vault: Path, folders: tuple[str, ...], note: str) -> dict:
+    """Return one full note by its vault-relative path (e.g. 'documentacion/services/nginx.md')."""
+    root = vault.resolve()
     rel = PurePosixPath(note.strip())
-    if rel.is_absolute() or ".." in rel.parts or rel.suffix != ".md":
-        raise VaultNotFound(f"Note not found: {note}")
+    if rel.is_absolute() or ".." in rel.parts or rel.suffix not in NOTE_SUFFIXES:
+        raise VaultNotFound(f"Note not found: {note}. Paths are vault-relative .md or .canvas files.")
+    if len(rel.parts) < 2 or rel.parts[0] not in folders:
+        allowed = ", ".join(f"{f}/" for f in folders)
+        raise VaultNotFound(f"Note not found: {note}. Paths must start with one of: {allowed}")
     path = root.joinpath(*rel.parts)
     if not path.exists() or not is_visible_note(root, path):
         raise VaultNotFound(f"Note not found: {note}")

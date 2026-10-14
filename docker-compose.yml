@@ -30,8 +30,8 @@ services:
     container_name: tools-server
     env_file: ./config/tools-server.env
     volumes:
-      - ./vault/buenas-practicas:/data/guidelines:ro
-      - ./vault/documentacion:/data/docs:ro
+      # Paths in every tool are relative to this root: documentacion/..., buenas-practicas/...
+      - ./vault:/data/vault:ro
     # Not published: only reachable from open-webui as http://tools-server:8000.
     networks: [tools]
 
@@ -43,7 +43,8 @@ services:
     user: "${VAULT_UID:-1000}:${VAULT_GID:-1000}"
     env_file: ./config/executor.env
     volumes:
-      - ./vault/documentacion:/data/docs:rw
+      # Writes are limited to the allowed folders (VAULT_FOLDERS) by the executor itself.
+      - ./vault:/data/vault:rw
     # Not published and NOT registered as a tool server in Open WebUI: only the native
     # tool calls it as http://executor:8001 with EXECUTOR_API_KEY from its Valves.
     networks: [tools]

@@ -42,7 +42,10 @@ class Policy:
 @dataclass(frozen=True)
 class Settings:
     api_key: str
-    docs_dir: Path
+    vault_dir: Path
+    vault_folders: tuple[str, ...] = ("documentacion", "buenas-practicas")
+    # Writes here need their own confirmation with a diff; a chat grant is not enough.
+    guidelines_folder: str = "buenas-practicas"
     pve_host: str = ""
     pve_user: str = ""
     pve_token_name: str = ""
@@ -71,7 +74,9 @@ def load_settings() -> Settings:
     )
     return Settings(
         api_key=api_key,
-        docs_dir=Path(os.environ.get("DOCS_DIR", "/data/docs")),
+        vault_dir=Path(os.environ.get("VAULT_DIR", "/data/vault")),
+        vault_folders=_list("VAULT_FOLDERS") or ("documentacion", "buenas-practicas"),
+        guidelines_folder=os.environ.get("GUIDELINES_FOLDER", "buenas-practicas"),
         pve_host=os.environ.get("PVE_HOST", ""),
         pve_user=os.environ.get("PVE_USER", ""),
         pve_token_name=os.environ.get("PVE_TOKEN_NAME", ""),

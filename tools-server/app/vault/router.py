@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException, Query
 
 from ..core.config import Settings
-from .reader import VaultNotFound, VaultError, read_note, search_markdown
+from .reader import VaultNotFound, VaultError, read_note, search_notes
 
 _TOPIC = Query("", description="Topic or keyword to search. Empty to read everything.")
 
@@ -23,24 +23,28 @@ def build_router(settings: Settings) -> APIRouter:
         Read the user's infrastructure best practices (read-only).
         You MUST use this tool BEFORE proposing any infrastructure configuration.
         """
-        return _guard(lambda: search_markdown(settings.guidelines_dir, topic))
+        return _guard(lambda: search_notes(settings.vault_dir, settings.guidelines_folder, topic))
 
     @router.get("/read_docs", operation_id="read_docs", summary="Search Home Lab documentation")
     def read_docs(topic: str = _TOPIC):
         """
         Search the Home Lab documentation (services, incidents, deployments).
-        Results can be truncated; use read_doc_note to get a full note before editing it.
+        Results can be truncated; use read_note to get a full note before editing it.
         """
-        return _guard(lambda: search_markdown(settings.docs_dir, topic))
+        return _guard(lambda: search_notes(settings.vault_dir, settings.docs_folder, topic))
 
-    @router.get("/read_doc_note", operation_id="read_doc_note", summary="Read one full documentation note")
-    def read_doc_note(
-        note: str = Query(..., max_length=512, description="Vault-relative path, e.g. 'services/nginx.md'."),
+    @router.get("/read_note", operation_id="read_note", summary="Read one full vault note (.md or .canvas)")
+    def read_note_tool(
+        note: str = Query(
+            ...,
+            max_length=512,
+            description="Vault-relative path starting with its folder, e.g. 'documentacion/services/nginx.md'.",
+        ),
     ):
         """
-        Read one complete note with its sha256. Pass that sha256 to the update tool:
-        an update is rejected if the note changed since you read it.
+        Read one complete note (.md or .canvas) with its sha256. Use the same path and sha256
+        with the update tool: an update is rejected if the note changed since you read it.
         """
-        return _guard(lambda: read_note(settings.docs_dir, note))
+        return _guard(lambda: read_note(settings.vault_dir, settings.folders, note))
 
     return router

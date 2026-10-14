@@ -71,23 +71,62 @@ def test_proxmox_policy_errors_skip_the_dialog(tools):
     assert dialog.prompts == []
 
 
+PREVIEW = ("POST", "/docs/preview")
+
+
 def test_doc_write_asks_once_per_chat_then_writes(tools):
     tools.responses[("GET", "/docs/grants/c1")] = (200, {"expires_at": None})
     dialog = Dialog(True)
-    run(tools.create_doc_note("a.md", "x", __chat_id__="c1", __event_call__=dialog))
+    run(tools.create_doc_note("documentacion/a.md", "x", __chat_id__="c1", __event_call__=dialog))
     assert len(dialog.prompts) == 1
-    assert [c[:2] for c in tools.calls] == [("GET", "/docs/grants/c1"), ("POST", "/docs/grants"), ("POST", "/docs/notes")]
+    assert [c[:2] for c in tools.calls] == [
+        PREVIEW,
+        ("GET", "/docs/grants/c1"),
+        ("POST", "/docs/grants"),
+        ("POST", "/docs/notes"),
+    ]
+    assert "confirmed" not in tools.calls[-1][2]
 
     tools.calls.clear()
     tools.responses[("GET", "/docs/grants/c1")] = (200, {"expires_at": 123.0})
-    run(tools.update_doc_note("a.md", "y", "0" * 64, __chat_id__="c1", __event_call__=dialog))
+    run(tools.update_doc_note("documentacion/a.md", "y", "0" * 64, __chat_id__="c1", __event_call__=dialog))
     assert len(dialog.prompts) == 1
-    assert [c[:2] for c in tools.calls] == [("GET", "/docs/grants/c1"), ("PUT", "/docs/notes")]
+    assert [c[:2] for c in tools.calls] == [PREVIEW, ("GET", "/docs/grants/c1"), ("PUT", "/docs/notes")]
+
+
+def test_guideline_write_shows_the_executor_diff_every_time(tools):
+    tools.responses[PREVIEW] = (
+        200,
+        {"file": "buenas-practicas/docker.md", "needs_diff_confirmation": True, "diff": "+use pinned tags"},
+    )
+    dialog = Dialog(True)
+    for _ in range(2):
+        run(tools.create_doc_note("buenas-practicas/docker.md", "x", __chat_id__="c1", __event_call__=dialog))
+    assert len(dialog.prompts) == 2
+    assert "+use pinned tags" in dialog.prompts[0]["data"]["message"]
+    writes = [c for c in tools.calls if c[:2] == ("POST", "/docs/notes")]
+    assert all(c[2]["confirmed"] is True for c in writes)
+    assert ("GET", "/docs/grants/c1") not in [c[:2] for c in tools.calls]
+
+
+def test_rejected_guideline_diff_is_not_written(tools):
+    tools.responses[PREVIEW] = (200, {"file": "buenas-practicas/x.md", "needs_diff_confirmation": True, "diff": "+x"})
+    result = run(tools.create_doc_note("buenas-practicas/x.md", "x", __chat_id__="c1", __event_call__=Dialog(False)))
+    assert "rejected" in result
+    assert ("POST", "/docs/notes") not in [c[:2] for c in tools.calls]
+
+
+def test_invalid_path_is_reported_without_dialog(tools):
+    tools.responses[PREVIEW] = (422, {"detail": "It must start with one of: documentacion/, buenas-practicas/"})
+    dialog = Dialog(True)
+    result = json.loads(run(tools.create_doc_note("a.md", "x", __chat_id__="c1", __event_call__=dialog)))
+    assert result["ok"] is False and "documentacion/" in result["error"]
+    assert dialog.prompts == []
 
 
 def test_doc_write_refused_without_permission_or_chat(tools):
     tools.responses[("GET", "/docs/grants/c1")] = (200, {"expires_at": None})
-    result = run(tools.create_doc_note("a.md", "x", __chat_id__="c1", __event_call__=Dialog(False)))
+    result = run(tools.create_doc_note("documentacion/a.md", "x", __chat_id__="c1", __event_call__=Dialog(False)))
     assert "did not allow" in result
     assert ("POST", "/docs/notes") not in [c[:2] for c in tools.calls]
     assert "inside a chat" in run(tools.create_doc_note("a.md", "x", __chat_id__=None))

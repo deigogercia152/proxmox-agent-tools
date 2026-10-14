@@ -78,6 +78,29 @@ class Tools:
         status, payload = await self._call("POST", "/docs/grants", {"chat_id": chat_id, "hours": hours})
         return None if status == 200 else self._result(status, payload)
 
+    async def _write_note(self, method: str, body: dict, chat_id: Optional[str], event_call: EventCall) -> str:
+        if not chat_id:
+            return "Doc writes are only available inside a chat."
+        # The executor validates the path and content and computes the real diff.
+        status, preview = await self._call("POST", "/docs/preview", {"note": body["note"], "content": body["content"]})
+        if status >= 400:
+            return self._result(status, preview)
+        if preview.get("needs_diff_confirmation"):
+            # Guidelines steer the assistant itself: every change is approved on its own diff.
+            approved = await _confirm(
+                event_call,
+                f"Change best practice {preview['file']}?",
+                f"```diff\n{preview['diff']}\n```",
+            )
+            if not approved:
+                return "The user rejected this best-practices change. Do not retry unless the user asks."
+            body = {**body, "confirmed": True}
+        else:
+            refusal = await self._ensure_doc_grant(chat_id, event_call)
+            if refusal:
+                return refusal
+        return self._result(*await self._call(method, "/docs/notes", {**body, "chat_id": chat_id}))
+
     async def create_doc_note(
         self,
         note: str,
@@ -86,16 +109,13 @@ class Tools:
         __event_call__: EventCall = None,
     ) -> str:
         """
-        Create a NEW note in the Home Lab documentation (Obsidian vault). Fails if it already exists.
-        Use Obsidian markdown: YAML frontmatter and [[wikilinks]].
-        :param note: Vault-relative path ending in .md, e.g. 'servers/pve-node1.md'.
-        :param content: Full markdown content of the note.
+        Create a NEW note (.md or .canvas) in the vault. Fails if it already exists.
+        Use Obsidian markdown (YAML frontmatter, [[wikilinks]]) or JSON Canvas with 'nodes' and 'edges'.
+        Changes under buenas-practicas/ are shown to the user as a diff and need their approval.
+        :param note: Vault-relative path starting with its folder, e.g. 'documentacion/servers/pve-node1.md'.
+        :param content: Full content of the note.
         """
-        refusal = await self._ensure_doc_grant(__chat_id__, __event_call__)
-        if refusal:
-            return refusal
-        body = {"chat_id": __chat_id__, "note": note, "content": content}
-        return self._result(*await self._call("POST", "/docs/notes", body))
+        return await self._write_note("POST", {"note": note, "content": content}, __chat_id__, __event_call__)
 
     async def update_doc_note(
         self,
@@ -106,17 +126,15 @@ class Tools:
         __event_call__: EventCall = None,
     ) -> str:
         """
-        Replace the content of an EXISTING doc note. First read it with read_doc_note and pass its sha256;
-        if the note changed since then the update is rejected: read it again and merge.
-        :param note: Vault-relative path ending in .md.
-        :param content: Full new markdown content (not a diff).
-        :param expected_sha256: sha256 returned by read_doc_note.
+        Replace the content of an EXISTING vault note (.md or .canvas). First read it with read_note and pass
+        its sha256; if the note changed since then the update is rejected: read it again and merge.
+        Changes under buenas-practicas/ are shown to the user as a diff and need their approval.
+        :param note: Vault-relative path starting with its folder, e.g. 'documentacion/servers/pve-node1.md'.
+        :param content: Full new content (not a diff).
+        :param expected_sha256: sha256 returned by read_note.
         """
-        refusal = await self._ensure_doc_grant(__chat_id__, __event_call__)
-        if refusal:
-            return refusal
-        body = {"chat_id": __chat_id__, "note": note, "content": content, "expected_sha256": expected_sha256}
-        return self._result(*await self._call("PUT", "/docs/notes", body))
+        body = {"note": note, "content": content, "expected_sha256": expected_sha256}
+        return await self._write_note("PUT", body, __chat_id__, __event_call__)
 
     async def get_proxmox_policy(self) -> str:
         """

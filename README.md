@@ -21,7 +21,7 @@ Open WebUI ──OpenAPI (read)──▶ tools-server   read-only Proxmox token,
 
 | Path | What it is |
 |------|------------|
-| `tools-server/` | Read API (FastAPI/OpenAPI): `read_guidelines`, `read_docs`, `read_doc_note`, `get_cluster_overview`, `list_guests`, `get_guest`, `get_task_status`. |
+| `tools-server/` | Read API (FastAPI/OpenAPI): `read_guidelines`, `read_docs`, `read_note` (`.md` and `.canvas`, vault-root paths), `get_cluster_overview`, `list_guests`, `get_guest`, `get_task_status`. |
 | `executor/` | Write API, internal only: doc notes with per-chat grants, policy-bound LXC/VM create and power actions. |
 | `openwebui/` | Native Open WebUI tool that shows the confirmation dialogs and calls the executor. |
 | `config/` | `*.env.example` files; real `*.env` files are git-ignored. |
