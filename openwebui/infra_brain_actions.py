@@ -1,17 +1,20 @@
 """
 title: Infra-Brain Actions
-description: Human-confirmed writes: Home Lab doc notes and Proxmox LXC/VM actions.
-version: 1.0.0
+description: Human-confirmed writes: Home Lab doc notes, Proxmox LXC/VM actions and Ansible plans.
+version: 2.0.0
 requirements: aiohttp
 """
 
+import asyncio
 import json
+import time
 from typing import Any, Awaitable, Callable, Optional
 
 import aiohttp
 from pydantic import BaseModel, Field
 
 EventCall = Optional[Callable[[dict], Awaitable[Any]]]
+EventEmitter = Optional[Callable[[dict], Awaitable[None]]]
 
 
 async def _confirm(event_call: EventCall, title: str, message: str) -> bool:
@@ -36,13 +39,18 @@ class Tools:
         runner_api_key: str = Field("", description="RUNNER_API_KEY (write scope). Never shown to the model.")
         doc_grant_hours: int = Field(8, ge=1, le=24, description="How long a chat may write docs once allowed.")
         timeout_seconds: int = Field(60, ge=5, le=600)
+        plan_check_timeout_seconds: int = Field(900, ge=60, le=3600, description="Max time for a rehearsal.")
+        plan_apply_timeout_seconds: int = Field(3600, ge=60, le=14400, description="Max wait for an apply.")
+        plan_poll_seconds: int = Field(5, ge=1, le=60)
 
     def __init__(self):
         self.valves = self.Valves()
 
-    async def _call(self, method: str, path: str, body: Optional[dict] = None) -> tuple[int, Any]:
+    async def _call(
+        self, method: str, path: str, body: Optional[dict] = None, timeout_seconds: Optional[int] = None
+    ) -> tuple[int, Any]:
         headers = {"Authorization": f"Bearer {self.valves.runner_api_key}"}
-        timeout = aiohttp.ClientTimeout(total=self.valves.timeout_seconds)
+        timeout = aiohttp.ClientTimeout(total=timeout_seconds or self.valves.timeout_seconds)
         url = self.valves.runner_url.rstrip("/") + path
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.request(method, url, json=body, headers=headers) as resp:
@@ -238,3 +246,117 @@ class Tools:
         """
         title = f"{action.capitalize()} guest {vmid}?"
         return await self._confirmed_action(f"/proxmox/guests/{int(vmid)}/power", {"action": action}, title, __event_call__)
+
+    # --- Ansible plans ----------------------------------------------------------------
+
+    @staticmethod
+    async def _status(emitter: EventEmitter, text: str, done: bool = False) -> None:
+        if emitter is not None:
+            await emitter({"type": "status", "data": {"description": text, "done": done}})
+
+    @staticmethod
+    def _plan_result(plan: dict) -> str:
+        """What the model gets back: status and per-task outcome, never the secret values."""
+        keep = ("id", "status", "tier", "phase", "targets", "error", "health", "doc_result", "recorded")
+        summary = {k: plan[k] for k in keep if k in plan}
+        run = plan.get("apply") or plan.get("check") or {}
+        summary["tasks"] = [
+            {k: t[k] for k in ("host", "task", "module", "status", "message") if k in t} for t in run.get("tasks", [])
+        ]
+        return json.dumps({"ok": plan.get("status") in ("applied", "checked"), **summary}, ensure_ascii=False)
+
+    async def propose_plan(
+        self,
+        title: str,
+        playbook: str,
+        files_json: str = "{}",
+        doc_note: str = "",
+        doc_content: str = "",
+        phase: str = "",
+        revises: str = "",
+        health_checks_json: str = "[]",
+        __event_call__: EventCall = None,
+        __event_emitter__: EventEmitter = None,
+    ) -> str:
+        """
+        Propose an Ansible playbook. The runner rehearses it (--check --diff), the user approves the REAL
+        rehearsal output in a dialog, and only then it is applied, exactly as rehearsed.
+        Investigate first with the read tools and follow read_guidelines. Write the documentation note
+        for the change in the same plan. Never put secret values in the plan: reference
+        {{ secret_<name> }} (the runner generates and encrypts it) on tasks with no_log: true and diff: false.
+        Not allowed: lookups, local_action, delegate_to the runner, connection/ansible_* variables,
+        check_mode: false, absolute src paths. If the user rejects it, ask what to change and propose a new
+        version with revises=<previous id>.
+        :param title: Short title, e.g. 'Deploy Vaultwarden on media'.
+        :param playbook: The playbook YAML (a list of plays). hosts must be targets from list_targets.
+        :param files_json: JSON object {"files/<name>": "<content>"} with templates/files the playbook uses.
+        :param doc_note: Documentation note to write after a successful apply, e.g. 'documentacion/services/vaultwarden.md'.
+        :param doc_content: Full content of that note.
+        :param phase: Required when a play targets the Proxmox host: 'n/m', e.g. '1/3'.
+        :param revises: Id of the plan this one replaces, if any.
+        :param health_checks_json: JSON list of {"target", "port", "path", "expect_status"} checked after apply.
+        """
+        try:
+            files = json.loads(files_json or "{}")
+            checks = json.loads(health_checks_json or "[]")
+        except json.JSONDecodeError as exc:
+            return json.dumps({"ok": False, "error": f"files_json/health_checks_json must be valid JSON: {exc}"})
+        body = {
+            "title": title,
+            "playbook": playbook,
+            "files": files,
+            "doc_note": doc_note or None,
+            "doc_content": doc_content or None,
+            "phase": phase or None,
+            "revises": revises or None,
+            "health_checks": checks,
+        }
+        await self._status(__event_emitter__, "Rehearsing the plan (ansible-playbook --check --diff)...")
+        status, plan = await self._call("POST", "/plans", body, self.valves.plan_check_timeout_seconds)
+        if status >= 400:
+            await self._status(__event_emitter__, "The plan was refused before the rehearsal.", done=True)
+            return self._result(status, plan)
+        if plan.get("status") != "checked":
+            await self._status(__event_emitter__, f"Plan {plan.get('id')} is {plan.get('status')}.", done=True)
+            return self._plan_result(plan)
+
+        # The dialog text is rendered by the runner from the rehearsal, never by the model.
+        await self._status(__event_emitter__, "Waiting for your approval...")
+        if not await _confirm(__event_call__, f"Apply plan {plan['id']}?", plan["dialog"]):
+            await self._call("POST", f"/plans/{plan['id']}/reject")
+            await self._status(__event_emitter__, "Plan rejected.", done=True)
+            return (
+                f"The user rejected plan {plan['id']}. Nothing was applied. Ask what to change, then propose "
+                f"a new version with revises='{plan['id']}'."
+            )
+
+        status, started = await self._call("POST", f"/plans/{plan['id']}/approve", {"hash": plan["hash"]})
+        if status >= 400:
+            await self._status(__event_emitter__, "The runner refused the approval.", done=True)
+            return self._result(status, started)
+        return await self._wait_for_apply(plan["id"], __event_emitter__)
+
+    async def _wait_for_apply(self, plan_id: str, emitter: EventEmitter) -> str:
+        deadline = time.monotonic() + self.valves.plan_apply_timeout_seconds
+        while time.monotonic() < deadline:
+            status, plan = await self._call("GET", f"/plans/{plan_id}")
+            if status >= 400:
+                return self._result(status, plan)
+            if plan.get("status") != "applying":
+                await self._status(emitter, f"Plan {plan_id}: {plan['status']}.", done=True)
+                return self._plan_result(plan)
+            await self._status(emitter, f"Applying plan {plan_id}...")
+            await asyncio.sleep(self.valves.plan_poll_seconds)
+        await self._status(emitter, f"Plan {plan_id} is still applying.", done=True)
+        return json.dumps({"ok": False, "id": plan_id, "status": "applying", "error": "Still running; check get_plan later."})
+
+    async def get_plan(self, plan_id: str) -> str:
+        """
+        Return the status and full report of a plan (rehearsal, apply, health checks, snapshots).
+        :param plan_id: Plan id returned by propose_plan.
+        """
+        status, plan = await self._call("GET", f"/plans/{plan_id}")
+        if status >= 400:
+            return self._result(status, plan)
+        plan.pop("dialog", None)
+        return json.dumps({"ok": True, **plan}, ensure_ascii=False)

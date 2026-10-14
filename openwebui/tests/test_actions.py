@@ -25,10 +25,11 @@ class Dialog:
 @pytest.fixture
 def tools(monkeypatch):
     tool = Tools()
+    tool.valves.plan_poll_seconds = 1
     tool.calls = []
     tool.responses = {}
 
-    async def fake_call(method, path, body=None):
+    async def fake_call(method, path, body=None, timeout_seconds=None):
         tool.calls.append((method, path, body))
         return tool.responses.get((method, path), (200, {}))
 
@@ -139,3 +140,42 @@ def test_create_executes_the_vmid_shown_in_the_dialog(tools):
     assert "vmid" not in dry
     assert execute["vmid"] == 1002
     assert execute["dry_run"] is False
+
+
+CHECKED = {"id": "a" * 16, "hash": "h" * 64, "status": "checked", "dialog": "**Deploy**\n- [changed] media: compose", "check": {"tasks": []}}
+
+
+def test_plan_dialog_shows_the_runner_report_and_approves_the_exact_hash(tools):
+    tools.responses[("POST", "/plans")] = (200, CHECKED)
+    tools.responses[("POST", f"/plans/{'a' * 16}/approve")] = (200, {**CHECKED, "status": "applying"})
+    tools.responses[("GET", f"/plans/{'a' * 16}")] = (200, {**CHECKED, "status": "applied", "apply": {"tasks": []}})
+    dialog = Dialog(True)
+    result = json.loads(run(tools.propose_plan("Deploy", "- hosts: media", __event_call__=dialog)))
+    assert dialog.prompts[0]["data"]["message"] == CHECKED["dialog"]
+    approve = [c for c in tools.calls if c[1].endswith("/approve")][0]
+    assert approve[2] == {"hash": "h" * 64}
+    assert result["status"] == "applied"
+
+
+def test_rejected_plan_is_never_approved(tools):
+    tools.responses[("POST", "/plans")] = (200, CHECKED)
+    for answer in (False, {"error": "Event call timed out."}):
+        tools.calls.clear()
+        result = run(tools.propose_plan("Deploy", "- hosts: media", __event_call__=Dialog(answer)))
+        assert "rejected" in result and "revises" in result
+        paths = [c[1] for c in tools.calls]
+        assert not any(p.endswith("/approve") for p in paths)
+        assert paths[-1].endswith("/reject")
+
+
+def test_plan_refused_by_the_filter_skips_the_dialog(tools):
+    tools.responses[("POST", "/plans")] = (422, {"detail": {"errors": ["lookups run on the runner"]}})
+    dialog = Dialog(True)
+    result = json.loads(run(tools.propose_plan("x", "- hosts: media", __event_call__=dialog)))
+    assert result["ok"] is False and dialog.prompts == []
+
+
+def test_plan_files_must_be_json(tools):
+    result = json.loads(run(tools.propose_plan("x", "- hosts: media", files_json="not json")))
+    assert result["ok"] is False
+    assert tools.calls == []

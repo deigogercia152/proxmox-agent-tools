@@ -1,0 +1,369 @@
+"""Plan lifecycle: propose -> filter -> bundle -> rehearse -> (human) approve -> apply.
+
+States: checked -> applying -> applied | failed, or checked -> rejected | superseded.
+Only a `checked` plan can be approved, only with its exact hash, and only after the
+bundle on disk still hashes to it. Apply runs in the background, one at a time, and
+stops at the first failure: continuing or undoing needs a new plan.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Protocol
+
+from ..docs.writer import NoteError, NoteWriter
+from ..inventory.targets import Inventory, Target
+from . import bundle, report
+from .ansible_cli import PlaybookRunner
+from .filter import PlanFilter
+from .secrets import SecretError, SecretStore
+
+
+class PlanRejected(ValueError):
+    def __init__(self, errors: list[str]):
+        super().__init__("; ".join(errors))
+        self.errors = errors
+
+
+class PlanNotFound(LookupError):
+    pass
+
+
+class PlanConflict(RuntimeError):
+    pass
+
+
+class Hooks(Protocol):
+    """Snapshots before apply and health checks after it (see app.plans.safety)."""
+
+    def plan_snapshots(self, targets: list[Target]) -> tuple[list[str], list[str]]: ...
+    def snapshot(self, plan_id: str, targets: list[Target]) -> list[dict[str, Any]]: ...
+    def health(self, checks: list[dict[str, Any]]) -> list[dict[str, Any]]: ...
+
+
+class NoHooks:
+    def plan_snapshots(self, targets):
+        return [], []
+
+    def snapshot(self, plan_id, targets):
+        return []
+
+    def health(self, checks):
+        return []
+
+
+@dataclass
+class PlanInput:
+    title: str
+    playbook: str
+    files: dict[str, str] = field(default_factory=dict)
+    doc_note: str | None = None
+    doc_content: str | None = None
+    phase: str | None = None
+    revises: str | None = None
+    health_checks: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _yaml(text: str) -> Any:
+    import yaml
+
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise PlanRejected([f"The playbook is not valid YAML: {exc}"]) from exc
+
+
+class PlanService:
+    def __init__(
+        self,
+        *,
+        data_dir: Path,
+        inventory: Callable[[], Inventory],
+        runner: PlaybookRunner,
+        secrets: SecretStore,
+        notes: NoteWriter,
+        docs_folder: str = "documentacion",
+        roles_dir: Path | None = None,
+        ssh_dir: Path = Path("/run/secrets"),
+        protected_vmids: tuple[int, ...] = (),
+        protected_addresses: tuple[str, ...] = (),
+        allow_pct_remote: bool = False,
+        hooks: Hooks | None = None,
+        recorder: Callable[[str, Path, dict], str | None] | None = None,
+        parse_yaml: Callable[[str], Any] = _yaml,
+        background: bool = True,
+    ):
+        self._dir = data_dir / "plans"
+        self._dir.mkdir(parents=True, exist_ok=True)
+        self._inventory = inventory
+        self._runner = runner
+        self._secrets = secrets
+        self._notes = notes
+        self._docs_folder = docs_folder
+        self._roles = roles_dir
+        self._ssh = ssh_dir
+        self._protected_vmids = protected_vmids
+        self._protected_addresses = protected_addresses
+        self._allow_pct = allow_pct_remote
+        self._hooks = hooks or NoHooks()
+        self._record = recorder
+        self._parse = parse_yaml
+        self._background = background
+        self._lock = threading.Lock()
+        self._mark_interrupted()
+
+    # --- state ---------------------------------------------------------------------
+
+    def _state_path(self, plan_id: str) -> Path:
+        if not plan_id.isalnum() or len(plan_id) != 16:
+            raise PlanNotFound(f"Plan not found: {plan_id}")
+        return self._dir / plan_id / "state.json"
+
+    def _load(self, plan_id: str) -> dict[str, Any]:
+        path = self._state_path(plan_id)
+        if not path.is_file():
+            raise PlanNotFound(f"Plan not found: {plan_id}")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def _save(self, state: dict[str, Any]) -> None:
+        path = self._state_path(state["id"])
+        temp = path.with_name(f".state.{uuid.uuid4().hex}.tmp")
+        temp.write_text(json.dumps(state, indent=1), encoding="utf-8")
+        os.replace(temp, path)
+
+    def _mark_interrupted(self) -> None:
+        for path in self._dir.glob("*/state.json"):
+            state = json.loads(path.read_text(encoding="utf-8"))
+            if state.get("status") == "applying":
+                state.update(status="interrupted", error="The runner restarted during apply; check the targets.")
+                self._save(state)
+
+    def view(self, state: dict[str, Any]) -> dict[str, Any]:
+        return {**state, "dialog": report.dialog(state)}
+
+    def get(self, plan_id: str) -> dict[str, Any]:
+        return self.view(self._load(plan_id))
+
+    # --- propose --------------------------------------------------------------------
+
+    def _allowed(self, inv: Inventory) -> list[Target]:
+        return [t for t in inv.all() if not inv.is_protected(t) and (t.kind != "lxc" or self._allow_pct)]
+
+    @staticmethod
+    def _resolve(patterns: set[str], targets: list[Target]) -> list[Target]:
+        names = {t.name for t in targets}
+        chosen = {t.name for t in targets if "all" in patterns or t.name in patterns or set(t.groups) & patterns}
+        return [t for t in targets if t.name in chosen and t.name in names]
+
+    def propose(self, plan: PlanInput) -> dict[str, Any]:
+        plays = self._parse(plan.playbook)
+        inv = self._inventory()
+        allowed = self._allowed(inv)
+        groups = {g for t in allowed for g in t.groups}
+        checked = PlanFilter(
+            {t.name for t in allowed}, groups, self._protected_vmids, self._protected_addresses
+        ).check(plays, plan.files)
+        if not checked.ok:
+            disabled = {t.name for t in inv.all() if t.kind == "lxc" and not inv.is_protected(t)} - {t.name for t in allowed}
+            raise PlanRejected(
+                [
+                    f"{e} LXC targets are disabled until ALLOW_PCT_REMOTE=true (CVE-2026-16658)."
+                    if any(f"'{name}'" in e for name in disabled)
+                    else e
+                    for e in checked.errors
+                ]
+            )
+
+        targets = self._resolve(checked.hosts, allowed)
+        if not targets:
+            raise PlanRejected(["The plan does not reach any allowed target."])
+        tier = "host" if any(t.kind == "host" for t in targets) else "service"
+        if tier == "host" and not (plan.phase and "/" in plan.phase):
+            raise PlanRejected(["Plans that change the Proxmox host must be phased: set phase like '1/3'."])
+
+        doc = None
+        if plan.doc_note:
+            try:
+                if self._notes.folder_of(plan.doc_note) != self._docs_folder:
+                    raise PlanRejected([f"The plan's documentation note must be under {self._docs_folder}/."])
+                preview = self._notes.preview(plan.doc_note, plan.doc_content or "")
+            except NoteError as exc:
+                raise PlanRejected([str(exc)]) from exc
+            doc = {"file": preview["file"], "diff": preview["diff"], "base_sha256": preview["current_sha256"]}
+
+        try:
+            secrets_text, created = self._secrets.ensure(checked.secrets)
+        except SecretError as exc:
+            raise PlanRejected([str(exc)]) from exc
+
+        snapshots, no_snapshot = self._hooks.plan_snapshots(targets)
+        meta = {
+            "title": plan.title,
+            "phase": plan.phase,
+            "targets": [t.name for t in targets],
+            "doc": {"note": plan.doc_note, "content": plan.doc_content} if plan.doc_note else None,
+            "health_checks": plan.health_checks,
+        }
+        staging = self._dir / f".staging-{uuid.uuid4().hex}"
+        digest = bundle.build(
+            staging / "bundle",
+            playbook=plan.playbook,
+            files=plan.files,
+            roles_dir=self._roles,
+            inventory_text=bundle.render_inventory(targets, inv, self._ssh),
+            secrets_text=secrets_text,
+            meta=meta,
+        )
+        plan_id = digest[:16]
+        final = self._dir / plan_id
+        with self._lock:
+            if final.exists():
+                bundle.remove(staging / "bundle")
+                staging.rmdir()
+                state = self._load(plan_id)
+                if state["status"] not in ("rejected", "superseded"):
+                    return self.view(state)
+            else:
+                staging.rename(final)
+
+        code, raw = self._runner.run(final / "bundle", check=True)
+        state = {
+            "id": plan_id,
+            "hash": digest,
+            "title": plan.title,
+            "phase": plan.phase,
+            "tier": tier,
+            "targets": [t.name for t in targets],
+            "flagged": checked.flagged,
+            "secrets_created": created,
+            "snapshots": snapshots,
+            "no_snapshot": no_snapshot,
+            "doc": doc,
+            "check": report.parse(raw, check=True),
+            "check_exit_code": code,
+            "status": "checked",
+            "revises": plan.revises,
+            "created_at": time.time(),
+        }
+        with self._lock:
+            self._save(state)
+            if plan.revises and plan.revises != plan_id:
+                try:
+                    old = self._load(plan.revises)
+                    if old["status"] == "checked":
+                        old.update(status="superseded", superseded_by=plan_id)
+                        self._save(old)
+                except PlanNotFound:
+                    pass
+        return self.view(state)
+
+    # --- decide -----------------------------------------------------------------------
+
+    def reject(self, plan_id: str) -> dict[str, Any]:
+        with self._lock:
+            state = self._load(plan_id)
+            if state["status"] != "checked":
+                raise PlanConflict(f"Plan {plan_id} is {state['status']}, not waiting for approval.")
+            state["status"] = "rejected"
+            self._save(state)
+        return self.view(state)
+
+    def approve(self, plan_id: str, approved_hash: str) -> dict[str, Any]:
+        with self._lock:
+            state = self._load(plan_id)
+            if state["status"] != "checked":
+                raise PlanConflict(f"Plan {plan_id} is {state['status']}; only a rehearsed plan can be approved.")
+            if approved_hash != state["hash"]:
+                raise PlanConflict("The approved hash does not match this plan. Nothing was applied.")
+            if bundle.digest(self._dir / plan_id / "bundle") != state["hash"]:
+                raise PlanConflict("The plan bundle changed on disk after the rehearsal. Nothing was applied.")
+            busy = [p.parent.name for p in self._dir.glob("*/state.json") if '"applying"' in p.read_text()]
+            if busy:
+                raise PlanConflict(f"Plan {busy[0]} is still applying; wait for it to finish.")
+            state.update(status="applying", approved_at=time.time())
+            self._save(state)
+        if self._background:
+            threading.Thread(target=self._apply, args=(plan_id,), daemon=True).start()
+        else:
+            self._apply(plan_id)
+        return self.get(plan_id)
+
+    def _apply(self, plan_id: str) -> None:
+        state = self._load(plan_id)
+        root = self._dir / plan_id / "bundle"
+        meta = json.loads((root / "plan.json").read_text(encoding="utf-8"))
+        try:
+            inv = self._inventory()
+            targets = [t for t in self._allowed(inv) if t.name in state["targets"]]
+            state["snapshots_taken"] = self._hooks.snapshot(plan_id, targets)
+            self._save(state)
+
+            code, raw = self._runner.run(root, check=False)
+            state["apply"] = report.parse(raw, check=False)
+            state["apply_exit_code"] = code
+            if code != 0 or not state["apply"]["ok"]:
+                state.update(status="failed", error="A task failed; the run stopped there. Continuing or undoing needs a new plan.")
+                return
+
+            state["health"] = self._hooks.health(meta.get("health_checks") or [])
+            unhealthy = [h for h in state["health"] if not h.get("ok")]
+
+            doc = meta.get("doc")
+            if doc:
+                try:
+                    if state["doc"]["base_sha256"]:
+                        state["doc_result"] = self._notes.update(doc["note"], doc["content"], state["doc"]["base_sha256"])
+                    else:
+                        state["doc_result"] = self._notes.create(doc["note"], doc["content"])
+                except NoteError as exc:
+                    state["doc_result"] = {"error": str(exc)}
+
+            if self._record:
+                state["recorded"] = self._record(plan_id, root, state)
+            state["status"] = "applied" if not unhealthy else "applied_unhealthy"
+        except Exception as exc:  # never leave a plan stuck in "applying"
+            state.update(status="failed", error=f"{type(exc).__name__}: {exc}")
+        finally:
+            state["finished_at"] = time.time()
+            self._save(state)
+
+
+def git_recorder(iac_dir: Path) -> Callable[[str, Path, dict], str | None]:
+    """Record each applied plan in the IaC git repo: iac/plans/<date>-<id>/."""
+    import subprocess
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["git", "-c", "user.name=infra-brain-runner", "-c", "user.email=runner@infra-brain.local", *args],
+            cwd=iac_dir,
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+
+    def record(plan_id: str, root: Path, state: dict) -> str | None:
+        if not (iac_dir / ".git").exists():
+            git("init", "-q")
+        dest = iac_dir / "plans" / f"{time.strftime('%Y%m%d-%H%M%S')}-{plan_id}"
+        dest.mkdir(parents=True)
+        for name in ("playbook.yml", "plan.json"):
+            shutil.copy(root / name, dest / name)
+        for sub in ("files", "templates"):
+            if (root / sub).is_dir():
+                shutil.copytree(root / sub, dest / sub)
+        for path in [dest, *dest.rglob("*")]:
+            path.chmod(0o755 if path.is_dir() else 0o644)
+        git("add", "--", str(dest.relative_to(iac_dir)))
+        if (iac_dir / "secrets").is_dir():
+            git("add", "--", "secrets")  # encrypted only; the vault password never enters the repo
+        done = git("commit", "-q", "-m", f"plan({plan_id}): {state['title']}")
+        return str(dest.relative_to(iac_dir)) if done.returncode == 0 else None
+
+    return record

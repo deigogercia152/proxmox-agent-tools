@@ -1,0 +1,84 @@
+"""The pre-check filter: everything that would run on the runner during --check is refused."""
+
+import pytest
+
+from app.plans.filter import PlanFilter
+
+F = PlanFilter({"media", "pve"}, {"vms", "proxmox"}, protected_vmids=(105,), protected_addresses=("192.168.1.105",))
+
+
+def play(*tasks, **extra):
+    return [{"hosts": "media", "tasks": list(tasks), **extra}]
+
+
+def test_accepts_a_normal_service_plan_and_flags_unpredictable_tasks():
+    result = F.check(
+        play(
+            {"name": "dir", "ansible.builtin.file": {"path": "/opt/stacks/vw", "state": "directory"}},
+            {"name": "compose", "ansible.builtin.template": {"src": "files/compose.yml.j2", "dest": "/opt/stacks/vw/c.yml"}},
+            {"name": "env", "ansible.builtin.copy": {"content": "T={{ secret_vw }}", "dest": "/opt/.env"}, "no_log": True, "diff": False},
+            {"name": "restart", "ansible.builtin.command": "docker compose up -d"},
+            {"block": [{"ansible.builtin.copy": {"remote_src": True, "src": "/etc/a", "dest": "/etc/b"}}]},
+        ),
+        {"files/compose.yml.j2": "image: vaultwarden/server:1.32.0"},
+    )
+    assert result.ok, result.errors
+    assert result.flagged == ["restart: 'command' cannot be predicted by check mode"]
+    assert result.secrets == {"secret_vw"}
+    assert result.hosts == {"media"}
+
+
+@pytest.mark.parametrize(
+    ("plays", "needle"),
+    [
+        ([{"hosts": "localhost", "tasks": [{"debug": {"msg": 1}}]}], "run on the runner"),
+        ([{"hosts": "127.0.0.1", "tasks": [{"debug": {"msg": 1}}]}], "run on the runner"),
+        ([{"hosts": "management", "tasks": [{"debug": {"msg": 1}}]}], "unknown target"),
+        (play({"debug": {"msg": "{{ lookup('pipe', 'id') }}"}}), "lookups"),
+        (play({"debug": {"msg": 1}}, vars={"x": "{{ query('env', 'HOME') }}"}), "lookups"),
+        (play({"command": "id", "check_mode": False}), "check_mode"),
+        (play({"command": "id", "delegate_to": "localhost"}), "delegate_to"),
+        (play({"local_action": {"module": "command", "cmd": "id"}}), "local_action"),
+        (play({"command": "id"}, connection="local"), "connection"),
+        (play({"set_fact": {"ansible_connection": "local"}}), "ansible_connection"),
+        (play({"debug": {"msg": 1}}, vars={"ansible_host": "10.0.0.1"}), "ansible_host"),
+        (play({"copy": {"src": "/run/secrets/ansible_ssh_key", "dest": "/tmp/k"}}), "relative path"),
+        (play({"copy": "src=/run/secrets/ansible_ssh_key dest=/tmp/k"}), "YAML mapping"),
+        (play({"script": "/run/secrets/x"}), "script"),
+        (play({"add_host": {"name": "x"}}), "add_host"),
+        (play({"fetch": {"src": "/etc/x", "dest": "out"}}), "fetch"),
+        (play({"copy": {"content": "{{ secret_x }}", "dest": "/x"}}), "no_log"),
+        (play({"include_tasks": "../../etc/x.yml"}), "relative path"),
+        ([{"hosts": "media", "roles": ["../evil"]}], "plain role name"),
+        (play({"debug": {"msg": 1}}, vars_files=["/run/secrets/x"]), "relative path"),
+        ([{"import_playbook": "x.yml"}], "import_playbook"),
+        ([{"hosts": "pve", "tasks": [{"command": "qm stop 105"}]}], "VMID 105"),
+        ([{"hosts": "pve", "tasks": [{"lineinfile": {"path": "/etc/pve/qemu-server/105.conf", "line": "x"}}]}], "VMID 105"),
+        (play({"command": "ping -c1 192.168.1.105"}), "management address"),
+        ({"hosts": "media"}, "list of plays"),
+    ],
+)
+def test_rejects_controller_side_execution_and_forbidden_targets(plays, needle):
+    result = F.check(plays)
+    assert not result.ok
+    assert any(needle in error for error in result.errors), result.errors
+
+
+@pytest.mark.parametrize(
+    ("path", "content"),
+    [
+        ("files/t.j2", "{{ lookup('file', '/run/secrets/ansible_ssh_key') }}"),
+        ("ansible.cfg", "[defaults]"),
+        ("library/evil.py", "print(1)"),
+        ("filter_plugins/x.py", "x"),
+        ("group_vars/all.yml", "ansible_connection: local"),
+        ("files/../ansible.cfg", "x"),
+    ],
+)
+def test_rejects_plan_files_that_act_on_the_runner(path, content):
+    assert not F.check(play({"debug": {"msg": 1}}), {path: content}).ok
+
+
+def test_other_vmids_and_addresses_are_not_confused_with_protected_ones():
+    result = F.check([{"hosts": "pve", "tasks": [{"command": "qm list"}, {"command": "pct start 1050"}]}])
+    assert result.ok, result.errors

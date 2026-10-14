@@ -60,6 +60,10 @@ class Settings:
     ssh_dir: Path = Path("/run/secrets")
     # Addresses of the management VM: never a target, whatever the inventory says.
     management_addresses: tuple[str, ...] = ()
+    # Plan bundles and their state.
+    data_dir: Path = Path("/data/runner")
+    # LXC writes through community.proxmox.proxmox_pct_remote (see runner/requirements.yml).
+    allow_pct_remote: bool = False
 
     @property
     def inventory_file(self) -> Path:
@@ -102,4 +106,6 @@ def load_settings() -> Settings:
         iac_dir=Path(os.environ.get("IAC_DIR", "/data/iac")),
         ssh_dir=Path(os.environ.get("SSH_DIR", "/run/secrets")),
         management_addresses=_list("MANAGEMENT_ADDRESSES"),
+        data_dir=Path(os.environ.get("RUNNER_DATA_DIR", "/data/runner")),
+        allow_pct_remote=os.environ.get("ALLOW_PCT_REMOTE", "false").strip().lower() in ("1", "true", "yes"),
     )

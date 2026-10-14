@@ -17,6 +17,10 @@ from .docs import router as docs_router
 from .docs.grants import GrantStore
 from .docs.writer import NoteWriter
 from .inventory.targets import Inventory
+from .plans import router as plans_router
+from .plans.ansible_cli import AnsibleCli
+from .plans.secrets import SecretStore
+from .plans.service import PlanService, git_recorder
 from .proxmox import router as proxmox_router
 from .proxmox.actions import ActionService, ProxmoxApiWriter
 
@@ -29,11 +33,29 @@ def load_inventory(settings: Settings) -> Inventory:
     )
 
 
+def build_plans(settings: Settings, writer: NoteWriter) -> PlanService:
+    return PlanService(
+        data_dir=settings.data_dir,
+        inventory=lambda: load_inventory(settings),
+        runner=AnsibleCli(settings.ssh_dir / "vault_password"),
+        secrets=SecretStore(settings.iac_dir / "secrets", settings.ssh_dir / "vault_password"),
+        notes=writer,
+        docs_folder=settings.vault_folders[0],
+        roles_dir=settings.iac_dir / "roles",
+        ssh_dir=settings.ssh_dir,
+        protected_vmids=settings.policy.protected_vmids,
+        protected_addresses=settings.management_addresses,
+        allow_pct_remote=settings.allow_pct_remote,
+        recorder=git_recorder(settings.iac_dir),
+    )
+
+
 def create_app(
     settings: Settings | None = None,
     grants: GrantStore | None = None,
     actions: ActionService | None = None,
     catalog: CatalogService | None = None,
+    plans: PlanService | None = None,
 ) -> FastAPI:
     settings = settings or load_settings()
     if actions is None and settings.pve_host:
@@ -51,10 +73,13 @@ def create_app(
     )
     write = [Depends(bearer_key_guard(settings.api_key))]
     writer = NoteWriter(settings.vault_dir, settings.vault_folders)
+    if plans is None and settings.read_key:  # production settings; tests inject their own
+        plans = build_plans(settings, writer)
     app.include_router(
         docs_router.build_router(writer, grants or GrantStore(), settings.guidelines_folder), dependencies=write
     )
     app.include_router(proxmox_router.build_router(actions), dependencies=write)
+    app.include_router(plans_router.build_router(plans), dependencies=write)
     if settings.read_key:
         read = [Depends(bearer_key_guard(settings.read_key))]
         app.include_router(catalog_router.build_router(catalog), dependencies=read)

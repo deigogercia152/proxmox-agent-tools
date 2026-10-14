@@ -1,0 +1,69 @@
+# Ansible plans
+
+The model writes a playbook. The runner rehearses it, and you approve the **real** rehearsal output. Only then is the plan applied, exactly as rehearsed. The design is in [ADR 0001](adr/0001-ansible-runner.md).
+
+## Flow
+
+```
+propose_plan ─▶ pre-check filter ─▶ frozen bundle (sha256) ─▶ ansible-playbook --check --diff
+                     │ refused: errors back to the model, nothing ran
+                     ▼
+        dialog rendered by the runner from the rehearsal ─▶ OK? ─▶ approve(hash)
+                                                             └▶ Cancel: rejected, model asks what to change
+approve ─▶ hash + bytes on disk verified ─▶ snapshots ─▶ apply (stops at first failure)
+        ─▶ health checks ─▶ documentation note ─▶ commit in iac/plans/
+```
+
+| Step | Guarantee |
+|------|-----------|
+| Pre-check filter | Runs before Ansible starts. It refuses anything that would run on the runner during `--check`; see the table below. |
+| Bundle | The playbook, its `files/` and `templates/`, a copy of `iac/roles`, a fixed `ansible.cfg`, encrypted secrets, and an inventory with **only** allowed targets and the runner's connection settings. Every byte is covered by the hash. |
+| Dialog | Shows the tier, targets, hash, changed tasks with diffs and the doc diff. Flagged separately: tasks check mode cannot predict (`shell`, `command`, `raw`, `script`), host-tier plans, and a failed rehearsal. |
+| Approve | Accepted only for a `checked` plan, only with its exact hash, and only if the bundle still hashes to it. One apply runs at a time. |
+| Apply | `any_errors_fatal`: the first failure stops everything. Continuing or undoing needs a new plan. |
+| Revisions | Each new version is a new bundle with a new hash and gets a new rehearsal. `revises=<id>` marks the old plan as superseded. |
+
+## What the filter refuses
+
+| Refused | Why |
+|---------|-----|
+| `hosts: localhost` / `127.0.0.1`, unknown targets, the management VM | It would run on the runner, or outside the allowed inventory. |
+| `lookup()`, `query()`, `q()` anywhere, templates included | Lookups run on the runner: `pipe` executes commands there, and `file`/`env` read its secrets. |
+| `check_mode: false` | That task would run for real during the rehearsal. |
+| `local_action`, `connection`, `delegate_to` the runner, `ansible_*` variables, `add_host` | These switch execution to the runner or bypass the target check. |
+| Absolute or `..` paths in `src`, `include_*`, `vars_files`, `script`; `k=v` module strings; `fetch` | They would read or write files on the runner, for example copy `/run/secrets/ansible_ssh_key` to a target. |
+| Plan files outside `files/` and `templates/` | Ansible auto-loads `library/`, `*_plugins/`, `group_vars/` and `ansible.cfg` placed next to a playbook. |
+| `secret_*` used without `no_log: true` and `diff: false` | The value would appear in the dialog and reach the model. |
+| References to VMID 105 (`qm … 105`, `/105.conf`, `vm-105-…`) or the management address | Hard rule. This check is a heuristic: at host tier your review is the real fence (ADR R2). |
+| A host-tier plan without `phase: n/m` | Changes to the host always go in phases. |
+| LXC targets while `ALLOW_PCT_REMOTE=false` | CVE-2026-16658 in `proxmox_pct_remote`. |
+
+Everything else is allowed, and you review it in the dialog.
+
+## Secrets
+
+Playbooks reference secrets by name, as `{{ secret_vaultwarden_admin_token }}`:
+
+- The first time a name is used, the runner generates a random value.
+- It encrypts it with `ansible-vault` into `iac/secrets/<name>.yml`.
+- The model never sees the value.
+
+To store a value you already have (for example an external API key), create that file yourself:
+
+```bash
+ansible-vault encrypt_string --vault-password-file secrets/vault_password \
+  --name secret_<name> > iac/secrets/<name>.yml
+```
+
+Do not keep the runner's own secrets (vault password, SSH keys) in a service the runner manages, such as Vaultwarden.
+
+## The IaC repo
+
+`iac/` is a local git repo on the management VM. Open WebUI does not mount it.
+
+| Path | Content |
+|------|---------|
+| `iac/inventory.yml` | The targets (see [bootstrap](bootstrap.md)). |
+| `iac/roles/` | Your roles. They are copied into every bundle, so a later edit never changes an approved plan. |
+| `iac/secrets/` | Encrypted secrets. |
+| `iac/plans/<date>-<id>/` | Every applied plan, committed by the runner. |

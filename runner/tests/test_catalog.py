@@ -48,7 +48,7 @@ def env(tmp_path):
     transport = FakeTransport()
     inventory = Inventory(parse_inventory(INVENTORY), protected_vmids=(105,), protected_addresses=("10.0.0.5",))
     catalog = CatalogService(lambda: inventory, transport)
-    settings = Settings(api_key=WRITE_KEY, read_key=READ_KEY, vault_dir=tmp_path)
+    settings = Settings(api_key=WRITE_KEY, read_key=READ_KEY, vault_dir=tmp_path, data_dir=tmp_path / "runner")
     return TestClient(create_app(settings, catalog=catalog)), transport
 
 

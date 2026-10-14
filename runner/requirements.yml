@@ -4,6 +4,9 @@ collections:
     version: ">=10.7.0,<12.0.0"
   - name: community.docker
     version: ">=4.0.0,<5.0.0"
+  # json stdout callback: the approval report is built from it.
+  - name: ansible.posix
+    version: ">=1.5.0"
   # Used only for LXC writes (proxmox_pct_remote). CVE-2026-16658: the exec path of that
   # plugin passes the command unquoted to the host shell. Pin a release whose changelog
   # lists the fix before enabling LXC targets in plans; until then plans refuse LXC targets
