@@ -32,11 +32,21 @@ _FORBIDDEN_MODULES = {
 }
 # Lookups run on the controller: pipe/lines execute commands, file/env read the runner.
 _LOOKUP = re.compile(r"\b(lookup|query|q)\s*\(", re.IGNORECASE)
+# Inside Jinja, any mention of the lookup globals (aliasing, parenthesised calls) or of dunder
+# attributes (template injection into Python objects: Ansible templating is not a sandbox).
+_JINJA = re.compile(r"\{\{|\{%")
+_JINJA_FORBIDDEN = re.compile(r"\b(lookup|query|q)\b|__", re.IGNORECASE)
+# with_<name> loops ARE lookup plugins running on the runner (with_pipe, with_file, with_fileglob...).
+# Only these pure ones are allowed.
+_SAFE_WITH = {
+    "with_items", "with_list", "with_dict", "with_indexed_items", "with_flattened", "with_together",
+    "with_nested", "with_cartesian", "with_sequence", "with_subelements", "with_random_choice",
+}  # fmt: skip
 _LOCALHOST = re.compile(r"^(localhost|127(\.\d{1,3}){3}|::1)$")
 # Keys whose value is a path read from the controller: must stay inside the bundle.
 _PATH_KEYS = {
     "src", "file", "vars_files", "include_tasks", "import_tasks", "include_vars",
-    "import_playbook", "include", "tasks_from", "vars_from", "defaults_from", "handlers_from",
+    "import_playbook", "include", "tasks_from", "vars_from", "defaults_from", "handlers_from", "dir",
 }  # fmt: skip
 _TASK_KEYWORDS = {
     "name", "when", "loop", "loop_control", "with_items", "with_dict", "with_list", "register", "notify",
@@ -154,7 +164,11 @@ class PlanFilter:
             return
         for key, value in node.items():
             key = str(key)
-            if key in _FORBIDDEN_KEYS:
+            if _JINJA.search(key):
+                result.errors.append(f"{where}: templated keys are not allowed ({key[:60]!r}).")
+            elif key.startswith("with_") and key not in _SAFE_WITH:
+                result.errors.append(f"{where}: '{key}' is a lookup that runs on the runner; use loop: with a list.")
+            elif key in _FORBIDDEN_KEYS:
                 result.errors.append(f"{where}: '{key}' is not allowed ({_FORBIDDEN_KEYS[key]}).")
             elif key.startswith("ansible_"):
                 result.errors.append(f"{where}: '{key}' is not allowed; the runner sets connection variables.")
@@ -196,8 +210,10 @@ class PlanFilter:
             if reason:
                 result.errors.append(f"{where}: module '{short}' is not allowed ({reason}).")
             args = task[module]
-            if isinstance(args, str) and short == "script":
-                if not _is_bundle_path(args.split()[0] if args.split() else ""):
+            if short == "script":
+                script = args if isinstance(args, str) else (args or {}).get("cmd") or (args or {}).get("free_form") or ""
+                words = str(script).split()
+                if not words or not _is_bundle_path(words[0]):
                     result.errors.append(f"{where}: script must be a relative path inside the plan.")
             elif isinstance(args, str) and "=" in args and short not in FLAGGED_MODULES | {"meta"}:
                 # k=v strings hide controller paths (copy: src=/run/secrets/...) from the checks above.
@@ -217,8 +233,10 @@ class PlanFilter:
 
     def _scan_text(self, node: Any, where: str, result: FilterResult) -> None:
         for text in _strings(node):
-            if _LOOKUP.search(text):
-                result.errors.append(f"{where}: lookups run on the runner and are not allowed: {text[:80]!r}")
+            if _LOOKUP.search(text) or (_JINJA.search(text) and _JINJA_FORBIDDEN.search(text)):
+                result.errors.append(
+                    f"{where}: lookups and '__' attributes in templates run on the runner and are not allowed: {text[:80]!r}"
+                )
             for address in self._addresses:
                 if re.search(rf"(?<![\d.]){re.escape(address)}(?![\d.])", text):
                     result.errors.append(f"{where}: references the management address {address}.")

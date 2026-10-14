@@ -291,7 +291,7 @@ class PlanService:
             busy = [
                 p.parent.name
                 for p in self._dir.glob("*/state.json")
-                if '"applying"' in p.read_text() or '"rolling_back"' in p.read_text()
+                if json.loads(p.read_text(encoding="utf-8")).get("status") in ("applying", "rolling_back")
             ]
             if busy:
                 raise PlanConflict(f"Plan {busy[0]} is still applying; wait for it to finish.")
@@ -342,6 +342,9 @@ class PlanService:
         root = self._dir / plan_id / "bundle"
         meta = json.loads((root / "plan.json").read_text(encoding="utf-8"))
         try:
+            # Checked again right before use: the approval is for these exact bytes.
+            if bundle.digest(root) != state["hash"]:
+                raise PlanConflict("The plan bundle changed after approval. Nothing was applied.")
             inv = self._inventory()
             targets = [t for t in self._allowed(inv) if t.name in state["targets"]]
             state["snapshots_taken"] = self._hooks.snapshot(plan_id, targets)

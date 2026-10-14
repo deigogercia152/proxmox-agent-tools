@@ -56,6 +56,15 @@ def test_accepts_a_normal_service_plan_and_flags_unpredictable_tasks():
         ([{"hosts": "pve", "tasks": [{"lineinfile": {"path": "/etc/pve/qemu-server/105.conf", "line": "x"}}]}], "VMID 105"),
         (play({"command": "ping -c1 192.168.1.105"}), "management address"),
         ({"hosts": "media"}, "list of plays"),
+        # Bypasses found during verification: lookups in disguise and template injection.
+        (play({"debug": {"msg": "{{ item }}"}, "with_pipe": "id"}), "with_pipe"),
+        (play({"debug": {"msg": "{{ item }}"}, "with_file": "/run/secrets/ansible_ssh_key"}), "with_file"),
+        (play({"debug": {"msg": "{{ (lookup)('pipe', 'id') }}"}}), "lookups"),
+        (play({"debug": {"msg": "{% set l = lookup %}{{ l('pipe','id') }}"}}), "lookups"),
+        (play({"debug": {"msg": "{{ ''.__class__.__mro__[1].__subclasses__() }}"}}), "'__'"),
+        (play({"set_fact": {"{{ 'ansible_' ~ 'connection' }}": "local"}}), "templated keys"),
+        (play({"include_vars": {"dir": "/run/secrets"}}), "relative path"),
+        (play({"script": {"cmd": "/run/secrets/x"}}), "script"),
     ],
 )
 def test_rejects_controller_side_execution_and_forbidden_targets(plays, needle):
@@ -77,6 +86,11 @@ def test_rejects_controller_side_execution_and_forbidden_targets(plays, needle):
 )
 def test_rejects_plan_files_that_act_on_the_runner(path, content):
     assert not F.check(play({"debug": {"msg": 1}}), {path: content}).ok
+
+
+def test_pure_loops_and_plain_templates_stay_allowed():
+    result = F.check(play({"debug": {"msg": "{{ item | upper }}"}, "with_items": ["a", "b"]}, vars={"x": "{{ inventory_hostname }}"}))
+    assert result.ok, result.errors
 
 
 def test_other_vmids_and_addresses_are_not_confused_with_protected_ones():

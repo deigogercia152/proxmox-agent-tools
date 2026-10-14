@@ -273,3 +273,12 @@ def test_rollback_shows_the_snapshots_and_needs_the_plan_hash(env):
     assert wrong.status_code == 409 and "rollback" not in ansible.hooks.events
     done = client.post(f"/plans/{plan['id']}/rollback", json={"hash": preview["hash"]}, headers=AUTH).json()
     assert done["status"] == "rolled_back"
+
+
+def test_a_plan_title_mentioning_applying_does_not_block_approvals(env):
+    client, _, _, _, _ = env
+    first = _propose(client, title='Fix "applying" banner').json()
+    second = _propose(client, title="Other plan", doc_note="documentacion/other.md").json()
+    assert first["status"] == "checked"
+    done = client.post(f"/plans/{second['id']}/approve", json={"hash": second["hash"]}, headers=AUTH)
+    assert done.json()["status"] == "applied"

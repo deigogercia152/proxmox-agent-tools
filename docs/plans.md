@@ -31,10 +31,11 @@ approve ─▶ hash + bytes on disk verified ─▶ snapshots ─▶ apply (stop
 | Refused | Why |
 |---------|-----|
 | `hosts: localhost` / `127.0.0.1`, unknown targets, the management VM | It would run on the runner, or outside the allowed inventory. |
-| `lookup()`, `query()`, `q()` anywhere, templates included | Lookups run on the runner: `pipe` executes commands there, and `file`/`env` read its secrets. |
+| `lookup()`, `query()`, `q()` anywhere (also aliased inside Jinja), `with_*` loops other than the pure ones (`with_items`, `with_dict`, …), templates included | Lookups run on the runner: `pipe` executes commands there, and `file`/`env` read its secrets. `with_pipe` and `with_file` are lookups too. |
+| `__` inside a template, templated keys | Ansible templating is not a sandbox: dunder access reaches Python objects on the runner. A templated key can build `ansible_connection`. |
 | `check_mode: false` | That task would run for real during the rehearsal. |
 | `local_action`, `connection`, `delegate_to` the runner, `ansible_*` variables, `add_host` | These switch execution to the runner or bypass the target check. |
-| Absolute or `..` paths in `src`, `include_*`, `vars_files`, `script`; `k=v` module strings; `fetch` | They would read or write files on the runner, for example copy `/run/secrets/ansible_ssh_key` to a target. |
+| Absolute or `..` paths in `src`, `dir`, `include_*`, `vars_files`, `script` (string or `cmd`); `k=v` module strings; `fetch` | They would read or write files on the runner, for example copy `/run/secrets/ansible_ssh_key` to a target. |
 | Plan files outside `files/` and `templates/` | Ansible auto-loads `library/`, `*_plugins/`, `group_vars/` and `ansible.cfg` placed next to a playbook. |
 | `secret_*` used without `no_log: true` and `diff: false` | The value would appear in the dialog and reach the model. |
 | References to VMID 105 (`qm … 105`, `/105.conf`, `vm-105-…`) or the management address | Hard rule. This check is a heuristic: at host tier your review is the real fence (ADR R2). |
