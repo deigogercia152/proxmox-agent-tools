@@ -116,3 +116,13 @@ def test_main_reports_invalid_requests_with_exit_code_2(monkeypatch, capsys):
     monkeypatch.setenv("SSH_ORIGINAL_COMMAND", "bash -i")
     assert ib_diag.main() == 2
     assert "Unknown operation" in capsys.readouterr().err
+
+
+def test_inventory_operations_for_the_doc_scan_use_fixed_commands():
+    fake = FakeExec()
+    run(None, "services", {}, fake)
+    run(101, "compose_projects", {}, fake)
+    assert fake.calls[0][:3] == ["systemctl", "list-units", "--type=service"]
+    assert fake.calls[1] == ["pct", "exec", "101", "--", "docker", "compose", "ls", "--all", "--format", "json"]
+    code, out, _ = run(None, "os_info", {}, FakeExec())
+    assert code == 0 and out.count("ok") == 3

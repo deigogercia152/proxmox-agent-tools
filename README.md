@@ -15,14 +15,16 @@ tools-server ──read key──▶ runner /catalog     closed list of diagnost
 ## Quick path
 
 1. Create the Proxmox pool, user and tokens: [docs/proxmox-setup.md](docs/proxmox-setup.md).
-2. Configure env files, start compose and register the tools in Open WebUI: [docs/deploy.md](docs/deploy.md).
-3. Ask the model to document the cluster; approve doc writes for that chat.
+2. Generate the runner keys, write `iac/inventory.yml` and bootstrap the targets: [docs/bootstrap.md](docs/bootstrap.md).
+3. Configure env files, start compose and register the tools in Open WebUI: [docs/deploy.md](docs/deploy.md).
+4. Ask the model to document the server ([docs/doc-scan.md](docs/doc-scan.md)); approve doc writes for that chat.
+5. Changes to machines go through Ansible plans you approve on their real rehearsal: [docs/plans.md](docs/plans.md).
 
 ## Repository layout
 
 | Path | What it is |
 |------|------------|
-| `tools-server/` | Read API (FastAPI/OpenAPI): `read_guidelines`, `read_docs`, `read_note` (`.md` and `.canvas`, vault-root paths), `get_cluster_overview`, `list_guests`, `get_guest`, `get_task_status`, and diagnostics forwarded to the runner: `list_targets`, `logs`, `docker_logs`, `service_status`, `docker_ps`, `docker_inspect`, `disk_usage`, `memory`, `zpool_status`, `smart`, `listening_ports`, `http_check`, `read_file`. |
+| `tools-server/` | Read API (FastAPI/OpenAPI): `read_guidelines`, `read_docs`, `read_note` (`.md` and `.canvas`, vault-root paths), `get_cluster_overview`, `list_guests`, `get_guest`, `get_task_status`, and diagnostics forwarded to the runner: `list_targets`, `logs`, `docker_logs`, `service_status`, `docker_ps`, `docker_inspect`, `disk_usage`, `memory`, `zpool_status`, `smart`, `listening_ports`, `http_check`, `read_file`, `services`, `compose_projects`, `os_info`, and `scan_target` (all of them for one machine, see [docs/doc-scan.md](docs/doc-scan.md)). |
 | `runner/` | Internal only, the one component with credentials: diagnostics catalog (`ib-diag`), doc notes, policy-bound LXC/VM create and power actions. See [ADR 0001](docs/adr/0001-ansible-runner.md). |
 | `openwebui/` | Native Open WebUI tool that shows the confirmation dialogs and calls the runner: doc writes, `create_lxc`, `create_vm`, `power_guest`, `propose_plan`, `get_plan`. |
 | `ansible/` | One-off bootstrap you run by hand: `diag` and `ansible` users on the host and VMs. See [docs/bootstrap.md](docs/bootstrap.md). |

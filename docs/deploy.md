@@ -1,23 +1,27 @@
 # Deploy on the management VM
 
-Clone this repository as `/opt/infra-brain`, keep the vault and Open WebUI data next to it (both git-ignored), and register the two pieces in Open WebUI.
+Clone this repository as `/opt/infra-brain`, keep the vault, the IaC repo, the runner secrets and the Open WebUI data next to it (all git-ignored), and register the two pieces in Open WebUI.
 
 ## Quick path
 
 ```bash
 cd /opt/infra-brain
-cp config/tools-server.env.example config/tools-server.env   # fill TOOLS_API_KEY + read token
-cp config/executor.env.example config/executor.env           # fill EXECUTOR_API_KEY + write token + policy
+cp config/tools-server.env.example config/tools-server.env   # TOOLS_API_KEY, read token, RUNNER_READ_KEY
+cp config/runner.env.example config/runner.env               # RUNNER_API_KEY, RUNNER_READ_KEY, write token, policy
 chmod 600 config/*.env
-echo "VAULT_UID=$(stat -c %u vault/documentacion)" >> .env
-echo "VAULT_GID=$(stat -c %g vault/documentacion)" >> .env
+echo "VAULT_UID=$(stat -c %u vault)" >> .env
+echo "VAULT_GID=$(stat -c %g vault)" >> .env
+mkdir -p runner-data && chown "$(stat -c %u:%g vault)" runner-data iac
+# secrets/ and iac/inventory.yml: see docs/bootstrap.md (keys must be readable by VAULT_UID)
 docker compose up -d --build
 ```
+
+Three different keys: `TOOLS_API_KEY` (Open WebUI → tools-server), `RUNNER_READ_KEY` (tools-server → runner, diagnostics only) and `RUNNER_API_KEY` (native tool → runner: writes and plans).
 
 Then in Open WebUI (as admin):
 
 1. **Read tools** — Admin Settings → External Tools → add OpenAPI server `http://tools-server:8000`, auth *Bearer* with `TOOLS_API_KEY`.
-2. **Write tools** — Workspace → Tools → new tool → paste `openwebui/infra_brain_actions.py` → open its Valves and set `executor_api_key` to `EXECUTOR_API_KEY`.
+2. **Write tools** — Workspace → Tools → new tool → paste `openwebui/infra_brain_actions.py` → open its Valves and set `runner_api_key` to `RUNNER_API_KEY`.
 3. Enable both for your model (Workspace → Models → Tools).
 4. Admin Settings → General → disable new sign-ups: your Open WebUI login is the approval key.
 
@@ -26,9 +30,12 @@ Then in Open WebUI (as admin):
 | Ask the model | Expected |
 |---------------|----------|
 | "List my Proxmox guests" | `list_guests` result, no dialog. |
-| "Document the cluster in servers/overview.md" | One dialog *Allow documentation writes?*, then the note appears in Obsidian after the next sync. |
-| "Reboot guest 1000" | Dialog with the plan from the executor; nothing happens until you click OK. |
-| "Reboot the management VM" | Refused: `403 ... is protected` / not in pool. |
+| "Show the last 50 lines of nginx on media" | `logs` result, no dialog, secrets redacted. |
+| "Document the cluster in documentacion/overview.md" | One dialog *Allow documentation writes?*, then the note appears in Obsidian after the next sync. |
+| "Add a best practice about pinned image tags" | A dialog with the diff of `buenas-practicas/...`, every time. |
+| "Reboot guest 1000" | Dialog with the plan from the runner; nothing happens until you click OK. |
+| "Deploy Vaultwarden on media" | `propose_plan`: a dialog with the real `--check --diff` output and the plan hash. |
+| "Reboot the management VM" / "read logs on management" | Refused: `403 ... is protected`. |
 
 ## Vault sync (nextcloudcmd)
 
@@ -50,7 +57,7 @@ OnUnitActiveSec=2min
 WantedBy=timers.target
 ```
 
-Credentials go in `~vault/.netrc` (`machine cloud.example.com login <user> password <app-password>`) and `-n` makes nextcloudcmd read them. Share `buenas-practicas` read-only in Nextcloud too, so the read-only rule also holds on the server side.
+Credentials go in `~vault/.netrc` (`machine cloud.example.com login <user> password <app-password>`) and `-n` makes nextcloudcmd read them. Both folders need write access in the Nextcloud share: `buenas-practicas/` changes are approved one by one on their diff, and Nextcloud versions are the undo.
 
 ## How the vault is treated
 
@@ -59,12 +66,15 @@ Credentials go in `~vault/.netrc` (`machine cloud.example.com login <user> passw
 | Hidden files and `*(conflicted copy*)` are ignored by reads | They are Obsidian state, sync databases or conflicts, not notes. |
 | Writes use a `.`-prefixed temp file + rename | A sync run never uploads a half-written note. |
 | Updates need the note's current sha256 | An edit you made in Obsidian is never overwritten; the AI must re-read and merge. |
+| Paths start with their folder (`documentacion/`, `buenas-practicas/`); `.md` and `.canvas` only | No silent prefix: a wrong folder is an explicit error. |
 | No git inside the vault | Nextcloud file versions are the undo history. |
 
 ## Security checklist
 
-- [ ] `executor` is **not** registered as a tool server and has no published port.
-- [ ] `TOOLS_API_KEY` and `EXECUTOR_API_KEY` are different, 32+ characters.
-- [ ] No Open WebUI code execution backend (Jupyter) is attached to the `tools` network.
-- [ ] Nothing in compose mounts `/var/run/docker.sock` or `/opt/infra-brain`.
+- [ ] `runner` is **not** registered as a tool server and has no published port.
+- [ ] `TOOLS_API_KEY`, `RUNNER_READ_KEY` and `RUNNER_API_KEY` are all different, 32+ characters.
+- [ ] `MANAGEMENT_ADDRESSES` and `PROTECTED_VMIDS` include the management VM (105).
+- [ ] `secrets/` is mode 700 and only the runner mounts it; `ALLOW_PCT_REMOTE=false` until CVE-2026-16658 is fixed in the installed collection.
+- [ ] No Open WebUI code execution backend (Jupyter) is attached to the `tools` or `runner` networks.
+- [ ] Nothing in compose mounts `/var/run/docker.sock` or `/opt/infra-brain`; Open WebUI mounts neither `iac/` nor `secrets/`.
 - [ ] Tool code changes only through git + `docker compose up -d --build` run by you.

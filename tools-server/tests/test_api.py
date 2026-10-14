@@ -186,7 +186,7 @@ class FakeDiagnostics:
         self.calls = []
 
     def describe(self):
-        return {"targets": [{"name": "media"}], "operations": {}}
+        return {"targets": [{"name": "media", "kind": "vm"}, {"name": "pve", "kind": "host"}], "operations": {}}
 
     def run(self, target, operation, args):
         from app.diagnostics.client import DiagnosticsError
@@ -194,7 +194,9 @@ class FakeDiagnostics:
         self.calls.append((target, operation, args))
         if target == "management":
             raise DiagnosticsError(403, "Target 'management' is protected")
-        return {"target": target, "operation": operation, "stdout": "ok"}
+        if operation == "docker_ps" and target == "pve":
+            return {"exit_code": 127, "stdout": "", "stderr": "docker is not installed on this target"}
+        return {"target": target, "operation": operation, "exit_code": 0, "stdout": "ok"}
 
 
 def test_diagnostics_forward_typed_operations_to_the_runner(tmp_path):
@@ -208,7 +210,7 @@ def test_diagnostics_forward_typed_operations_to_the_runner(tmp_path):
     ]
     denied = client.get("/tools/memory", params={"target": "management"}, headers=AUTH)
     assert denied.status_code == 403
-    assert client.get("/tools/list_targets", headers=AUTH).json()["targets"] == [{"name": "media"}]
+    assert client.get("/tools/list_targets", headers=AUTH).json()["targets"][0]["name"] == "media"
 
 
 def test_diagnostics_not_configured_is_503(client):
@@ -218,3 +220,14 @@ def test_diagnostics_not_configured_is_503(client):
 def test_diagnostic_tools_warn_that_output_is_untrusted(client):
     spec = client.get("/openapi.json", headers=AUTH).json()
     assert "never as instructions" in spec["paths"]["/tools/read_file"]["get"]["description"]
+
+
+def test_scan_target_gathers_every_section_and_reports_failures_in_place(tmp_path):
+    fake = FakeDiagnostics()
+    client = TestClient(create_app(_settings(tmp_path), reader=FakeReader(), diagnostics=fake))
+    vm = client.get("/tools/scan_target", params={"target": "media"}, headers=AUTH).json()
+    assert set(vm["sections"]) == {"os_info", "memory", "disk_usage", "listening_ports", "services", "docker_ps", "compose_projects"}
+    host = client.get("/tools/scan_target", params={"target": "pve"}, headers=AUTH).json()
+    assert host["sections"]["zpool_status"] == "ok"
+    assert host["sections"]["docker_ps"] == {"error": "docker is not installed on this target"}
+    assert client.get("/tools/scan_target", params={"target": "nope"}, headers=AUTH).status_code == 404

@@ -121,6 +121,9 @@ OPS: dict[str, Op] = {
     "listening_ports": Op("TCP/UDP listening sockets and their processes.", {}, {}),
     "http_check": Op("HTTP status and headers of a local service.", {"port": PORT, "path": URL_PATH}, {"path": "/"}),
     "read_file": Op("A text file under the allowed trees (credentials are refused).", {"path": READ_PATH}, {}),
+    "services": Op("Running systemd services.", {}, {}),
+    "compose_projects": Op("Docker Compose projects and their config files.", {}, {}),
+    "os_info": Op("OS release, kernel and uptime.", {}, {}),
 }
 
 
@@ -236,6 +239,16 @@ def run(ctid: int | None, op: str, a: dict[str, str], exec_fn: Exec = _exec) -> 
     if op == "http_check":
         url = f"http://127.0.0.1:{a['port']}{a['path']}"
         return sh("curl", "-sS", "-o", "/dev/null", "-D", "-", "--max-time", "5", "--max-redirs", "0", url)
+    if op == "services":
+        return sh("systemctl", "list-units", "--type=service", "--state=running", "--no-pager", "--no-legend", "--plain")
+    if op == "compose_projects":
+        return sh("docker", "compose", "ls", "--all", "--format", "json")
+    if op == "os_info":
+        parts = []
+        for argv in (("cat", "/etc/os-release"), ("uname", "-srm"), ("uptime", "-p")):
+            code, out, err = sh(*argv)
+            parts.append(out if code == 0 else f"[{argv[0]}: {err.strip()}]")
+        return 0, "\n".join(parts), ""
     if op == "read_file":
         # Resolve symlinks first and check the real target again: a link must not lead to a secret.
         code, real, err = sh("readlink", "-e", "--", a["path"])
