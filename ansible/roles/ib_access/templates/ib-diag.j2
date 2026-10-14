@@ -1,0 +1,4 @@
+# Managed by infra-brain bootstrap. diag may run ib-diag with NO arguments (""), as root;
+# the request arrives in SSH_ORIGINAL_COMMAND and is validated by ib-diag itself.
+Defaults:diag !requiretty, env_keep += "SSH_ORIGINAL_COMMAND"
+diag ALL=(root) NOPASSWD: /usr/local/sbin/ib-diag ""

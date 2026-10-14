@@ -1,0 +1,64 @@
+- name: Install sudo (Proxmox VE does not ship it)
+  ansible.builtin.apt:
+    name: [sudo, curl, python3]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create the diag and ansible users
+  ansible.builtin.user:
+    name: "{{ item }}"
+    system: true
+    create_home: true
+    # diag needs a shell only to run its forced command; it never gets a login.
+    shell: /bin/sh
+    password: "!"
+  loop: [diag, ansible]
+
+- name: diag must not be in the docker group (docker group means root)
+  ansible.builtin.command: id -nG diag
+  register: diag_groups
+  changed_when: false
+  failed_when: "'docker' in diag_groups.stdout.split()"
+
+- name: Install the ib-diag dispatcher
+  ansible.builtin.copy:
+    src: "{{ ib_diag_source }}"
+    dest: /usr/local/sbin/ib-diag
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: diag key - forced command, management address only, no pty or forwarding
+  ansible.posix.authorized_key:
+    user: diag
+    key: "{{ ib_diag_pubkey }}"
+    key_options: 'restrict,from="{{ ib_management_address }}",command="/usr/bin/sudo -n /usr/local/sbin/ib-diag"'
+    exclusive: true
+
+- name: ansible key - management address only
+  ansible.posix.authorized_key:
+    user: ansible
+    key: "{{ ib_ansible_pubkey }}"
+    key_options: 'from="{{ ib_management_address }}",no-agent-forwarding,no-X11-forwarding'
+    exclusive: true
+
+- name: sudo rules
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/sudoers.d/{{ item }}"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s
+  loop: [ib-diag, ib-ansible]
+
+- name: sshd - runner users may only log in from the management address
+  ansible.builtin.template:
+    src: sshd-infra-brain.conf.j2
+    dest: /etc/ssh/sshd_config.d/10-infra-brain.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/sbin/sshd -t -f %s
+  notify: Reload ssh

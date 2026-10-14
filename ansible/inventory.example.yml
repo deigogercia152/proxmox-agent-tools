@@ -1,0 +1,33 @@
+# Copy to iac/inventory.yml on the management VM. It is the single list of machines for the
+# bootstrap, the read catalog and the plans. Each target declares what it is with ib_kind.
+all:
+  vars:
+    # Address the runner connects from (the management VM, 105). Keys only work from here.
+    ib_management_address: 192.168.1.105
+    ansible_python_interpreter: /usr/bin/python3
+  children:
+    proxmox:
+      hosts:
+        pve:
+          ansible_host: 192.168.1.10
+          ib_kind: host
+    vms:
+      vars:
+        ib_kind: vm
+      hosts:
+        media:
+          ansible_host: 192.168.1.20
+          ib_vmid: 110
+        # The management VM may be listed for documentation, but it is never a target:
+        # MANAGEMENT_ADDRESSES and PROTECTED_VMIDS refuse it in the runner.
+    lxcs:
+      vars:
+        ib_kind: lxc
+        ib_via: pve
+        # Writes reach containers through the host (see runner/requirements.yml, CVE note).
+        ansible_connection: community.proxmox.proxmox_pct_remote
+        ansible_host: 192.168.1.10
+      hosts:
+        dns:
+          ib_vmid: 101
+          proxmox_vmid: 101

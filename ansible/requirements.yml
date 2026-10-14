@@ -1,0 +1,3 @@
+# Collections needed to run bootstrap.yml from your machine.
+collections:
+  - name: ansible.posix

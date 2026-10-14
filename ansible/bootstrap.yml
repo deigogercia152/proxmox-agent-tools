@@ -1,0 +1,45 @@
+# One-off bootstrap, run BY HAND by you (never by the runner), with your own admin access:
+#
+#   ansible-playbook -i iac/inventory.yml ansible/bootstrap.yml -u root --ask-pass
+#
+# It creates on the Proxmox host and on every VM:
+#   diag     read catalog only: SSH forced command "sudo -n /usr/local/sbin/ib-diag"
+#   ansible  full sudo, used by the runner only to apply approved plans
+# Both keys only work from ib_management_address. LXCs need nothing: they are read and
+# written through the host.
+- name: Prepare SSH targets for the runner
+  hosts: all:!lxcs
+  gather_facts: false
+  become: true
+  pre_tasks:
+    - name: Never bootstrap the management VM or anything without ib_kind
+      ansible.builtin.assert:
+        that:
+          - ib_kind is defined and ib_kind in ['host', 'vm']
+          - ansible_host != ib_management_address
+          - (ib_vmid | default(0) | int) not in (ib_protected_vmids | default([105]))
+        fail_msg: "{{ inventory_hostname }} is not a runner target"
+  roles:
+    - ib_access
+
+- name: Write the known_hosts file the runner trusts
+  hosts: all:!lxcs
+  gather_facts: false
+  vars:
+    ib_secrets_dir: "{{ playbook_dir }}/../secrets"
+  tasks:
+    - name: Read the ed25519 host key
+      ansible.builtin.slurp:
+        src: /etc/ssh/ssh_host_ed25519_key.pub
+      register: host_key
+
+    - name: Add or replace the host key in secrets/known_hosts
+      ansible.builtin.lineinfile:
+        path: "{{ ib_secrets_dir }}/known_hosts"
+        create: true
+        mode: "0600"
+        regexp: "^{{ ansible_host | regex_escape }} "
+        line: "{{ ansible_host }} {{ (host_key.content | b64decode).split()[:2] | join(' ') }}"
+      delegate_to: localhost
+      throttle: 1
+      become: false

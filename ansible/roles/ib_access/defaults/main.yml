@@ -1,0 +1,5 @@
+# Directory with the key pairs generated for the runner (see docs/bootstrap.md).
+ib_secrets_dir: "{{ playbook_dir }}/../secrets"
+ib_diag_pubkey: "{{ lookup('ansible.builtin.file', ib_secrets_dir + '/diag_ssh_key.pub') }}"
+ib_ansible_pubkey: "{{ lookup('ansible.builtin.file', ib_secrets_dir + '/ansible_ssh_key.pub') }}"
+ib_diag_source: "{{ playbook_dir }}/../runner/app/catalog/ib_diag.py"
