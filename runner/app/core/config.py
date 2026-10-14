@@ -23,7 +23,7 @@ def _verify_ssl(raw: str) -> bool | str:
 
 @dataclass(frozen=True)
 class Policy:
-    """What the executor is allowed to create or touch. Everything else is refused."""
+    """What the runner is allowed to create or touch. Everything else is refused."""
 
     node: str = ""
     pool: str = "ai-managed"
@@ -41,6 +41,7 @@ class Policy:
 
 @dataclass(frozen=True)
 class Settings:
+    # Write scope: plans, approvals, doc writes, Proxmox actions. Only the Open WebUI native tool has it.
     api_key: str
     vault_dir: Path
     vault_folders: tuple[str, ...] = ("documentacion", "buenas-practicas")
@@ -52,12 +53,26 @@ class Settings:
     pve_token_value: str = ""
     pve_verify_ssl: bool | str = True
     policy: Policy = field(default_factory=Policy)
+    # Read scope: the diagnostics catalog. Only tools-server has it.
+    read_key: str = ""
+    # Local git repo with the Ansible inventory, roles and the applied plans.
+    iac_dir: Path = Path("/data/iac")
+    ssh_dir: Path = Path("/run/secrets")
+    # Addresses of the management VM: never a target, whatever the inventory says.
+    management_addresses: tuple[str, ...] = ()
+
+    @property
+    def inventory_file(self) -> Path:
+        return self.iac_dir / "inventory.yml"
 
 
 def load_settings() -> Settings:
-    api_key = os.environ.get("EXECUTOR_API_KEY", "")
-    if len(api_key) < 32:
-        raise RuntimeError("EXECUTOR_API_KEY must be set (at least 32 characters).")
+    api_key = os.environ.get("RUNNER_API_KEY", "")
+    read_key = os.environ.get("RUNNER_READ_KEY", "")
+    if len(api_key) < 32 or len(read_key) < 32:
+        raise RuntimeError("RUNNER_API_KEY and RUNNER_READ_KEY must be set (at least 32 characters each).")
+    if api_key == read_key:
+        raise RuntimeError("RUNNER_API_KEY and RUNNER_READ_KEY must be different.")
     policy = Policy(
         node=os.environ.get("PVE_NODE", ""),
         pool=os.environ.get("AI_POOL", "ai-managed"),
@@ -83,4 +98,8 @@ def load_settings() -> Settings:
         pve_token_value=os.environ.get("PVE_TOKEN_VALUE", ""),
         pve_verify_ssl=_verify_ssl(os.environ.get("PVE_VERIFY_SSL", "true")),
         policy=policy,
+        read_key=read_key,
+        iac_dir=Path(os.environ.get("IAC_DIR", "/data/iac")),
+        ssh_dir=Path(os.environ.get("SSH_DIR", "/run/secrets")),
+        management_addresses=_list("MANAGEMENT_ADDRESSES"),
     )

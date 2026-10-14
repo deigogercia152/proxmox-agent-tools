@@ -8,7 +8,8 @@ Open WebUI ──OpenAPI (read)──▶ tools-server   read-only Proxmox token,
     └─ native tool "Infra-Brain Actions"
          dry run ─▶ confirmation dialog ─▶ you click OK
                                    ▼
-                              executor          write token scoped to pool ai-managed
+                              runner            write token, SSH keys (only here)
+tools-server ──read key──▶ runner /catalog     closed list of diagnostics over SSH as `diag`
 ```
 
 ## Quick path
@@ -21,9 +22,9 @@ Open WebUI ──OpenAPI (read)──▶ tools-server   read-only Proxmox token,
 
 | Path | What it is |
 |------|------------|
-| `tools-server/` | Read API (FastAPI/OpenAPI): `read_guidelines`, `read_docs`, `read_note` (`.md` and `.canvas`, vault-root paths), `get_cluster_overview`, `list_guests`, `get_guest`, `get_task_status`. |
-| `executor/` | Write API, internal only: doc notes with per-chat grants, policy-bound LXC/VM create and power actions. |
-| `openwebui/` | Native Open WebUI tool that shows the confirmation dialogs and calls the executor. |
+| `tools-server/` | Read API (FastAPI/OpenAPI): `read_guidelines`, `read_docs`, `read_note` (`.md` and `.canvas`, vault-root paths), `get_cluster_overview`, `list_guests`, `get_guest`, `get_task_status`, and diagnostics forwarded to the runner: `list_targets`, `logs`, `docker_logs`, `service_status`, `docker_ps`, `docker_inspect`, `disk_usage`, `memory`, `zpool_status`, `smart`, `listening_ports`, `http_check`, `read_file`. |
+| `runner/` | Internal only, the one component with credentials: diagnostics catalog (`ib-diag`), doc notes, policy-bound LXC/VM create and power actions. See [ADR 0001](docs/adr/0001-ansible-runner.md). |
+| `openwebui/` | Native Open WebUI tool that shows the confirmation dialogs and calls the runner. |
 | `config/` | `*.env.example` files; real `*.env` files are git-ignored. |
 | `docs/` | Proxmox setup and deployment guides. |
 
@@ -31,9 +32,10 @@ Open WebUI ──OpenAPI (read)──▶ tools-server   read-only Proxmox token,
 
 | Fence | Stops |
 |-------|-------|
-| No shell, exec or generic file tools | The model running arbitrary commands. |
+| No shell, exec or generic file tools; diagnostics are a closed catalog validated again on each target by the `ib-diag` forced command | The model running arbitrary commands. |
+| `read_file` denylist, env stripped from `docker inspect`, redaction of all output | Secrets reaching the model. |
 | Read server holds no write credential | A bug or prompt injection in reads turning into writes. |
-| Confirmation dialog built from the executor's dry run, `result is True` only | The model approving itself, or a timeout counting as OK. |
+| Confirmation dialog built from the runner's dry run, `result is True` only | The model approving itself, or a timeout counting as OK. |
 | Write token ACL on `ai-managed` + `NoAccess` on management + `PROTECTED_VMIDS` | Touching the management VM or anything outside the pool. |
 | Allowlisted templates/ISOs/storages/bridges and size caps | Raw configs, e.g. attaching another VM's disk. |
 | Read-only, non-root containers, no docker socket, no repo mount | The model editing its own tools. |
@@ -44,6 +46,6 @@ Each Python package is independent:
 
 ```bash
 cd tools-server && uv run pytest -q
-cd executor && uv run pytest -q
+cd runner && uv run pytest -q
 cd openwebui && uv run pytest -q
 ```

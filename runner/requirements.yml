@@ -1,0 +1,12 @@
+# Ansible collections baked into the runner image. Pin exact versions you have tested.
+collections:
+  - name: community.general
+    version: ">=10.7.0,<12.0.0"
+  - name: community.docker
+    version: ">=4.0.0,<5.0.0"
+  # Used only for LXC writes (proxmox_pct_remote). CVE-2026-16658: the exec path of that
+  # plugin passes the command unquoted to the host shell. Pin a release whose changelog
+  # lists the fix before enabling LXC targets in plans; until then plans refuse LXC targets
+  # unless ALLOW_PCT_REMOTE=true.
+  - name: community.proxmox
+    version: ">=1.0.0"

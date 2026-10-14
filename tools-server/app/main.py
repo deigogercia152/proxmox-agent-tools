@@ -2,29 +2,39 @@
 
 Register it in Open WebUI under Admin Settings -> External Tools as
 http://tools-server:8000 with the TOOLS_API_KEY bearer key. Nothing here writes:
-Proxmox actions and doc edits live in the executor, behind a human confirmation.
+Proxmox actions, plans and doc edits live in the runner, behind a human confirmation.
+Diagnostics are forwarded to the runner's read catalog with its read-only key.
 """
 
 from fastapi import Depends, FastAPI
 
 from .core.config import Settings, load_settings
 from .core.security import bearer_key_guard
+from .diagnostics import router as diagnostics_router
+from .diagnostics.client import Diagnostics, RunnerDiagnostics
 from .proxmox import router as proxmox_router
 from .proxmox.reader import ProxmoxApiReader, ProxmoxReader
 from .vault import router as vault_router
 
 
-def create_app(settings: Settings | None = None, reader: ProxmoxReader | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    reader: ProxmoxReader | None = None,
+    diagnostics: Diagnostics | None = None,
+) -> FastAPI:
     settings = settings or load_settings()
     if reader is None and settings.pve_host:
         reader = ProxmoxApiReader(settings)
+    if diagnostics is None and settings.runner_url:
+        diagnostics = RunnerDiagnostics(settings.runner_url, settings.runner_read_key)
 
     app = FastAPI(
         title="Infra-Brain Read Tools",
-        description="Read-only tools: guidelines, Home Lab docs and Proxmox state.",
+        description="Read-only tools: guidelines, Home Lab docs, Proxmox state and machine diagnostics.",
         version="2.0.0",
         dependencies=[Depends(bearer_key_guard(settings.api_key))],
     )
     app.include_router(vault_router.build_router(settings))
     app.include_router(proxmox_router.build_router(reader))
+    app.include_router(diagnostics_router.build_router(diagnostics))
     return app

@@ -1,0 +1,61 @@
+"""Infra-Brain runner: the only component with credentials. Never registered in Open WebUI.
+
+Two scopes, two keys:
+- read  (RUNNER_READ_KEY): the diagnostics catalog. Only tools-server calls it.
+- write (RUNNER_API_KEY):  doc writes, Proxmox actions and plans. Only the Open WebUI
+  native tool (openwebui/infra_brain_actions.py) calls it, after the human confirmed.
+"""
+
+from fastapi import Depends, FastAPI
+
+from .catalog import router as catalog_router
+from .catalog.service import CatalogService
+from .catalog.transport import SshTransport
+from .core.config import Settings, load_settings
+from .core.security import bearer_key_guard
+from .docs import router as docs_router
+from .docs.grants import GrantStore
+from .docs.writer import NoteWriter
+from .inventory.targets import Inventory
+from .proxmox import router as proxmox_router
+from .proxmox.actions import ActionService, ProxmoxApiWriter
+
+
+def load_inventory(settings: Settings) -> Inventory:
+    return Inventory.load(
+        settings.inventory_file,
+        protected_vmids=settings.policy.protected_vmids,
+        protected_addresses=settings.management_addresses,
+    )
+
+
+def create_app(
+    settings: Settings | None = None,
+    grants: GrantStore | None = None,
+    actions: ActionService | None = None,
+    catalog: CatalogService | None = None,
+) -> FastAPI:
+    settings = settings or load_settings()
+    if actions is None and settings.pve_host:
+        actions = ActionService(settings.policy, ProxmoxApiWriter(settings))
+    if catalog is None and settings.read_key:
+        transport = SshTransport(settings.ssh_dir / "diag_ssh_key", settings.ssh_dir / "known_hosts")
+        catalog = CatalogService(lambda: load_inventory(settings), transport)
+
+    app = FastAPI(
+        title="Infra-Brain Runner",
+        version="2.0.0",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    write = [Depends(bearer_key_guard(settings.api_key))]
+    writer = NoteWriter(settings.vault_dir, settings.vault_folders)
+    app.include_router(
+        docs_router.build_router(writer, grants or GrantStore(), settings.guidelines_folder), dependencies=write
+    )
+    app.include_router(proxmox_router.build_router(actions), dependencies=write)
+    if settings.read_key:
+        read = [Depends(bearer_key_guard(settings.read_key))]
+        app.include_router(catalog_router.build_router(catalog), dependencies=read)
+    return app

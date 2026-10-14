@@ -1,0 +1,118 @@
+"""The dispatcher is the real boundary on every target: test it directly."""
+
+import pytest
+
+from app.catalog import ib_diag
+from app.catalog.ib_diag import CatalogError, decode, encode, run
+
+
+def test_encode_and_decode_round_trip_with_defaults():
+    command = encode("logs", {"unit": "nginx.service"}, ctid=101)
+    assert command == "lxc 101 logs unit=nginx.service lines=200"
+    assert decode(command) == (101, "logs", {"unit": "nginx.service", "lines": "200"})
+
+
+@pytest.mark.parametrize(
+    ("op", "args"),
+    [
+        ("logs", {"unit": "-x"}),
+        ("logs", {"unit": "a;b"}),
+        ("logs", {"unit": "x", "lines": "99999"}),
+        ("docker_logs", {"container": "--help"}),
+        ("smart", {"device": "/dev/sda;id"}),
+        ("http_check", {"port": "0"}),
+        ("http_check", {"port": "80", "path": "nope"}),
+        ("docker_ps", {"extra": "1"}),
+        ("service_status", {}),
+        ("rm", {}),
+    ],
+)
+def test_rejects_requests_outside_the_catalog(op, args):
+    with pytest.raises(CatalogError):
+        encode(op, args)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/etc/shadow",
+        "/etc/gshadow",
+        "/opt/app/.env",
+        "/opt/app/.env.production",
+        "/opt/app/api_key.txt",
+        "/opt/app/client_secret.json",
+        "/srv/vault/token",
+        "/home/u/.ssh/config",
+        "/etc/ssh/ssh_host_ed25519_key",
+        "/etc/pve/priv/authkey.key",
+        "/etc/ssl/private/site.pem",
+        "/root/notes.txt",
+        "/proc/1/environ",
+        "/etc/../root/x",
+        "/etc//shadow",
+        "relative/path",
+    ],
+)
+def test_read_file_refuses_secrets_and_paths_outside_the_allowlist(path):
+    with pytest.raises(CatalogError):
+        encode("read_file", {"path": path})
+
+
+@pytest.mark.parametrize("path", ["/etc/nginx/nginx.conf", "/opt/stacks/vaultwarden/docker-compose.yml", "/var/log/syslog"])
+def test_read_file_allows_plain_config_and_logs(path):
+    assert decode(encode("read_file", {"path": path}))[2] == {"path": path}
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["", "logs unit=x; id", "logs unit=x unit=y", "logs unit", "lxc abc logs unit=x", "$(id)", "logs unit=x\nid"],
+)
+def test_decode_rejects_malformed_or_injected_commands(command):
+    with pytest.raises(CatalogError):
+        decode(command)
+
+
+class FakeExec:
+    def __init__(self, responses=None):
+        self.calls = []
+        self.responses = responses or {}
+
+    def __call__(self, argv):
+        self.calls.append(argv)
+        for needle, response in self.responses.items():
+            if needle in argv:
+                return response
+        return 0, "ok", ""
+
+
+def test_lxc_requests_run_inside_the_container_with_pct_exec():
+    fake = FakeExec()
+    run(101, "logs", {"unit": "nginx", "lines": "10"}, fake)
+    assert fake.calls == [["pct", "exec", "101", "--", "journalctl", "--no-pager", "-o", "short-iso", "-u", "nginx", "-n", "10"]]
+
+
+def test_read_file_rechecks_the_resolved_symlink_target():
+    fake = FakeExec({"readlink": (0, "/etc/ssh/ssh_host_ed25519_key\n", "")})
+    with pytest.raises(CatalogError):
+        run(None, "read_file", {"path": "/etc/innocent.conf"}, fake)
+    assert not any("head" in call for call in fake.calls)
+
+
+def test_read_file_refuses_binary_and_non_regular_files():
+    links = {"readlink": (0, "/etc/a\n", "")}
+    assert run(None, "read_file", {"path": "/etc/a"}, FakeExec({**links, "stat": (0, "directory\n", "")}))[0] == 1
+    binary = FakeExec({**links, "stat": (0, "regular file\n", ""), "head": (0, "ELF\x00\x01", "")})
+    assert run(None, "read_file", {"path": "/etc/a"}, binary)[2] == "Binary file refused"
+
+
+def test_docker_inspect_drops_the_environment():
+    raw = '[{"Name": "/web", "Config": {"Env": ["DB_PASSWORD=x"], "Image": "nginx"}}]'
+    code, out, _ = run(None, "docker_inspect", {"container": "web"}, FakeExec({"inspect": (0, raw, "")}))
+    assert code == 0
+    assert "DB_PASSWORD" not in out and '"Image": "nginx"' in out
+
+
+def test_main_reports_invalid_requests_with_exit_code_2(monkeypatch, capsys):
+    monkeypatch.setenv("SSH_ORIGINAL_COMMAND", "bash -i")
+    assert ib_diag.main() == 2
+    assert "Unknown operation" in capsys.readouterr().err

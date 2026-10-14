@@ -1,6 +1,6 @@
 """Per-chat permission to write docs, granted by the human in Open WebUI.
 
-Grants live in memory on purpose: restarting the executor revokes every grant.
+Grants live in memory on purpose: restarting the runner revokes every grant.
 """
 
 import threading

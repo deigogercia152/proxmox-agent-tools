@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""ib-diag: the closed catalog of read-only diagnostics.
+
+This one file is used twice:
+
+- On every target it is installed as /usr/local/sbin/ib-diag and runs as the SSH
+  forced command of the `diag` user, through sudo:
+      command="/usr/bin/sudo -n /usr/local/sbin/ib-diag",from="<management IP>",restrict ssh-ed25519 ...
+  The words the client sent arrive in SSH_ORIGINAL_COMMAND. They are parsed and
+  validated here and executed without a shell, so a client can never run anything
+  outside this catalog, whatever it sends.
+- The runner imports it to validate requests and build those words, so both sides
+  share one definition of what is allowed.
+
+Wire format:  [lxc <ctid>] <operation> [key=value ...]
+On the Proxmox host, the `lxc <ctid>` prefix runs the operation inside that
+container with `pct exec`, which is how LXCs are read without SSH of their own.
+
+Standard library only: it must run on any Debian target with python3.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+from dataclasses import dataclass
+from typing import Callable
+
+MAX_OUTPUT = 512 * 1024
+MAX_FILE_BYTES = 256 * 1024
+TIMEOUT_SECONDS = 30
+_ENV = {"PATH": "/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8", "PAGER": "cat", "SYSTEMD_PAGER": ""}
+
+
+class CatalogError(ValueError):
+    """The request is not in the catalog or a parameter is invalid."""
+
+
+# --- parameters ---------------------------------------------------------------
+
+
+def _pattern(regex: str, label: str) -> Callable[[str], str]:
+    compiled = re.compile(regex)
+
+    def check(value: str) -> str:
+        if not compiled.fullmatch(value):
+            raise CatalogError(f"Invalid {label}: {value!r}")
+        return value
+
+    return check
+
+
+def _int_range(low: int, high: int, label: str) -> Callable[[str], str]:
+    def check(value: str) -> str:
+        if not value.isdigit() or not low <= int(value) <= high:
+            raise CatalogError(f"Invalid {label}: {value!r} (expected {low}-{high})")
+        return str(int(value))
+
+    return check
+
+
+UNIT = _pattern(r"[A-Za-z0-9][A-Za-z0-9@._:-]{0,127}", "systemd unit")
+CONTAINER = _pattern(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", "container name")
+LINES = _int_range(1, 2000, "lines")
+PORT = _int_range(1, 65535, "port")
+URL_PATH = _pattern(r"/[A-Za-z0-9._~/?=&%+-]{0,255}", "URL path")
+DEVICE = _pattern(r"/dev/(sd[a-z]{1,2}|nvme[0-9]{1,2}n[0-9]{1,2}|hd[a-z])", "disk device")
+CTID = _int_range(100, 999_999_999, "container id")
+_FILE_PATH = re.compile(r"/[A-Za-z0-9._@+/-]{1,255}")
+
+# read_file: only these trees, and never anything that looks like a credential.
+READ_ROOTS = ("/etc/", "/opt/", "/srv/", "/var/log/", "/home/", "/usr/local/etc/")
+_DENY_PARTS = re.compile(
+    r"(^|/)(\.env[^/]*|shadow-?|gshadow-?|\.ssh|\.gnupg|\.docker|priv|private|secrets?|"
+    r"id_[a-z0-9]+|[^/]*\.(pem|key|p12|pfx|kdbx|keytab|crt))(/|$)",
+    re.IGNORECASE,
+)
+_DENY_WORDS = re.compile(r"key|secret|token|passw|credential|\.env", re.IGNORECASE)
+_DENY_PREFIXES = ("/root", "/etc/ssh/ssh_host_", "/etc/pve/priv", "/etc/sudoers", "/etc/ib-")
+
+
+def check_read_path(path: str) -> str:
+    """Raise CatalogError unless `path` may be read. Applied to the requested and the resolved path."""
+    if not _FILE_PATH.fullmatch(path) or ".." in path.split("/") or "//" in path:
+        raise CatalogError(f"Invalid file path: {path!r}")
+    if not path.startswith(READ_ROOTS):
+        raise CatalogError(f"read_file only reads under: {', '.join(READ_ROOTS)}")
+    name = path.rsplit("/", 1)[-1]
+    if path.startswith(_DENY_PREFIXES) or _DENY_PARTS.search(path) or _DENY_WORDS.search(name):
+        raise CatalogError(f"read_file refuses paths that may hold secrets: {path!r}")
+    return path
+
+
+READ_PATH = check_read_path
+
+
+# --- operations -----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Op:
+    description: str
+    params: dict[str, Callable[[str], str]]
+    defaults: dict[str, str]
+
+
+OPS: dict[str, Op] = {
+    "logs": Op("Last lines of a systemd unit journal.", {"unit": UNIT, "lines": LINES}, {"lines": "200"}),
+    "docker_logs": Op("Last lines of a Docker container log.", {"container": CONTAINER, "lines": LINES}, {"lines": "200"}),
+    "service_status": Op("systemctl status of a unit.", {"unit": UNIT}, {}),
+    "docker_ps": Op("All Docker containers with image, state and ports.", {}, {}),
+    "docker_inspect": Op("docker inspect of a container, without its environment.", {"container": CONTAINER}, {}),
+    "disk_usage": Op("Mounted filesystems and their usage.", {}, {}),
+    "memory": Op("Memory and swap usage.", {}, {}),
+    "zpool_status": Op("ZFS pool health (Proxmox host).", {}, {}),
+    "smart": Op("SMART health of a disk (Proxmox host).", {"device": DEVICE}, {}),
+    "listening_ports": Op("TCP/UDP listening sockets and their processes.", {}, {}),
+    "http_check": Op("HTTP status and headers of a local service.", {"port": PORT, "path": URL_PATH}, {"path": "/"}),
+    "read_file": Op("A text file under the allowed trees (credentials are refused).", {"path": READ_PATH}, {}),
+}
+
+
+def validate(op: str, args: dict[str, str]) -> dict[str, str]:
+    """Return the full, validated arguments for `op` or raise CatalogError."""
+    spec = OPS.get(op)
+    if spec is None:
+        raise CatalogError(f"Unknown operation {op!r}. Available: {', '.join(sorted(OPS))}")
+    unknown = set(args) - set(spec.params)
+    if unknown:
+        raise CatalogError(f"Unknown parameter(s) for {op}: {', '.join(sorted(unknown))}")
+    values = {**spec.defaults, **{k: str(v) for k, v in args.items()}}
+    missing = set(spec.params) - set(values)
+    if missing:
+        raise CatalogError(f"Missing parameter(s) for {op}: {', '.join(sorted(missing))}")
+    return {name: check(values[name]) for name, check in spec.params.items()}
+
+
+def encode(op: str, args: dict[str, str], ctid: int | None = None) -> str:
+    """Build the SSH command string for a request. Validates first."""
+    values = validate(op, args)
+    words = (["lxc", CTID(str(ctid))] if ctid is not None else []) + [op]
+    words += [f"{k}={v}" for k, v in values.items()]
+    return shlex.join(words)
+
+
+def decode(command: str) -> tuple[int | None, str, dict[str, str]]:
+    """Parse SSH_ORIGINAL_COMMAND into (ctid, op, validated args)."""
+    if len(command) > 1024 or any(c in command for c in "\x00\r\n"):
+        raise CatalogError("Invalid request")
+    try:
+        words = shlex.split(command)
+    except ValueError as exc:
+        raise CatalogError("Invalid quoting") from exc
+    ctid = None
+    if len(words) >= 2 and words[0] == "lxc":
+        ctid = int(CTID(words[1]))
+        words = words[2:]
+    if not words:
+        raise CatalogError("Missing operation")
+    op, rest = words[0], words[1:]
+    if op not in OPS:
+        raise CatalogError(f"Unknown operation {op!r}. Available: {', '.join(sorted(OPS))}")
+    args: dict[str, str] = {}
+    for word in rest:
+        key, sep, value = word.partition("=")
+        if not sep or key in args:
+            raise CatalogError(f"Invalid argument {word!r}; use key=value once per key")
+        args[key] = value
+    return ctid, op, validate(op, args)
+
+
+# --- execution (target side) -------------------------------------------------------
+
+Exec = Callable[[list[str]], tuple[int, str, str]]
+
+
+def _exec(argv: list[str]) -> tuple[int, str, str]:
+    try:
+        proc = subprocess.run(
+            argv, stdin=subprocess.DEVNULL, capture_output=True, env=_ENV, timeout=TIMEOUT_SECONDS, check=False
+        )
+    except FileNotFoundError:
+        return 127, "", f"{argv[0]} is not installed on this target"
+    except subprocess.TimeoutExpired:
+        return 124, "", f"Timed out after {TIMEOUT_SECONDS}s"
+    out = proc.stdout[:MAX_OUTPUT].decode("utf-8", errors="replace")
+    if len(proc.stdout) > MAX_OUTPUT:
+        out += "\n[... output truncated ...]"
+    return proc.returncode, out, proc.stderr[:8192].decode("utf-8", errors="replace")
+
+
+def _strip_env(raw: str) -> str:
+    items = json.loads(raw)
+    for item in items:
+        item.get("Config", {}).pop("Env", None)
+    return json.dumps(items, indent=1)
+
+
+def run(ctid: int | None, op: str, a: dict[str, str], exec_fn: Exec = _exec) -> tuple[int, str, str]:
+    """Execute a validated request. Every command is a fixed argv, never a shell string."""
+    prefix = ["pct", "exec", str(ctid), "--"] if ctid is not None else []
+
+    def sh(*argv: str) -> tuple[int, str, str]:
+        return exec_fn(prefix + list(argv))
+
+    if op == "logs":
+        return sh("journalctl", "--no-pager", "-o", "short-iso", "-u", a["unit"], "-n", a["lines"])
+    if op == "docker_logs":
+        return sh("docker", "logs", "--timestamps", "--tail", a["lines"], a["container"])
+    if op == "service_status":
+        return sh("systemctl", "status", "--no-pager", "--full", "--lines=30", a["unit"])
+    if op == "docker_ps":
+        return sh("docker", "ps", "--all", "--no-trunc", "--format", "{{json .}}")
+    if op == "docker_inspect":
+        code, out, err = sh("docker", "inspect", "--type", "container", a["container"])
+        if code != 0:
+            return code, "", err
+        try:
+            return 0, _strip_env(out), err
+        except (ValueError, AttributeError, TypeError):
+            return 1, "", "Unexpected docker inspect output"
+    if op == "disk_usage":
+        return sh("df", "-hT", "-x", "tmpfs", "-x", "devtmpfs", "-x", "overlay")
+    if op == "memory":
+        return sh("free", "-h")
+    if op == "zpool_status":
+        return sh("zpool", "status", "-v")
+    if op == "smart":
+        return sh("smartctl", "-H", "-A", "-i", a["device"])
+    if op == "listening_ports":
+        return sh("ss", "-tulpnH")
+    if op == "http_check":
+        url = f"http://127.0.0.1:{a['port']}{a['path']}"
+        return sh("curl", "-sS", "-o", "/dev/null", "-D", "-", "--max-time", "5", "--max-redirs", "0", url)
+    if op == "read_file":
+        # Resolve symlinks first and check the real target again: a link must not lead to a secret.
+        code, real, err = sh("readlink", "-e", "--", a["path"])
+        if code != 0:
+            return code, "", err or "File not found"
+        real = real.strip()
+        check_read_path(real)
+        code, kind, err = sh("stat", "-c", "%F", "--", real)
+        if code != 0 or kind.strip() != "regular file":
+            return 1, "", f"Not a regular file: {a['path']}"
+        code, out, err = sh("head", "-c", str(MAX_FILE_BYTES), "--", real)
+        if "\x00" in out:
+            return 1, "", "Binary file refused"
+        return code, out, err
+    raise CatalogError(f"Unknown operation {op!r}")
+
+
+def main() -> int:
+    try:
+        ctid, op, args = decode(os.environ.get("SSH_ORIGINAL_COMMAND", ""))
+        code, out, err = run(ctid, op, args)
+    except CatalogError as exc:
+        print(f"ib-diag: {exc}", file=sys.stderr)
+        return 2
+    sys.stdout.write(out)
+    sys.stderr.write(err)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

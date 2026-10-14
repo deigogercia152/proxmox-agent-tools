@@ -46,7 +46,7 @@ def test_confirm_without_browser_is_refusal():
     assert run(_confirm(Dialog(True), "t", "m")) is True
 
 
-def test_proxmox_action_shows_executor_plan_and_runs_after_ok(tools):
+def test_proxmox_action_shows_runner_plan_and_runs_after_ok(tools):
     tools.responses[("POST", "/proxmox/guests/1000/power")] = (200, {"plan": {"vmid": 1000, "name": "dns"}})
     dialog = Dialog(True)
     run(tools.power_guest(1000, "reboot", __event_call__=dialog))
@@ -94,7 +94,7 @@ def test_doc_write_asks_once_per_chat_then_writes(tools):
     assert [c[:2] for c in tools.calls] == [PREVIEW, ("GET", "/docs/grants/c1"), ("PUT", "/docs/notes")]
 
 
-def test_guideline_write_shows_the_executor_diff_every_time(tools):
+def test_guideline_write_shows_the_runner_diff_every_time(tools):
     tools.responses[PREVIEW] = (
         200,
         {"file": "buenas-practicas/docker.md", "needs_diff_confirmation": True, "diff": "+use pinned tags"},

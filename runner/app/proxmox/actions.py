@@ -1,4 +1,4 @@
-"""Proxmox write actions, constrained by the executor Policy.
+"""Proxmox write actions, constrained by the runner Policy.
 
 The Proxmox token is the hard boundary (pool-scoped ACL, NoAccess on the
 management VM). This module is the second fence: it only builds configs from

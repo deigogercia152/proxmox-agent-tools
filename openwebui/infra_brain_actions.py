@@ -32,8 +32,8 @@ def _lines(plan: dict) -> str:
 
 class Tools:
     class Valves(BaseModel):
-        executor_url: str = Field("http://executor:8001", description="Executor base URL (internal network only).")
-        executor_api_key: str = Field("", description="EXECUTOR_API_KEY. Never shown to the model.")
+        runner_url: str = Field("http://runner:8001", description="Runner base URL (internal network only).")
+        runner_api_key: str = Field("", description="RUNNER_API_KEY (write scope). Never shown to the model.")
         doc_grant_hours: int = Field(8, ge=1, le=24, description="How long a chat may write docs once allowed.")
         timeout_seconds: int = Field(60, ge=5, le=600)
 
@@ -41,9 +41,9 @@ class Tools:
         self.valves = self.Valves()
 
     async def _call(self, method: str, path: str, body: Optional[dict] = None) -> tuple[int, Any]:
-        headers = {"Authorization": f"Bearer {self.valves.executor_api_key}"}
+        headers = {"Authorization": f"Bearer {self.valves.runner_api_key}"}
         timeout = aiohttp.ClientTimeout(total=self.valves.timeout_seconds)
-        url = self.valves.executor_url.rstrip("/") + path
+        url = self.valves.runner_url.rstrip("/") + path
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.request(method, url, json=body, headers=headers) as resp:
                 try:
@@ -81,7 +81,7 @@ class Tools:
     async def _write_note(self, method: str, body: dict, chat_id: Optional[str], event_call: EventCall) -> str:
         if not chat_id:
             return "Doc writes are only available inside a chat."
-        # The executor validates the path and content and computes the real diff.
+        # The runner validates the path and content and computes the real diff.
         status, preview = await self._call("POST", "/docs/preview", {"note": body["note"], "content": body["content"]})
         if status >= 400:
             return self._result(status, preview)
@@ -144,7 +144,7 @@ class Tools:
         return self._result(*await self._call("GET", "/proxmox/policy"))
 
     async def _confirmed_action(self, path: str, body: dict, title: str, event_call: EventCall) -> str:
-        # Dry run first: the dialog shows the plan as validated by the executor, not the model's wording.
+        # Dry run first: the dialog shows the plan as validated by the runner, not the model's wording.
         status, preview = await self._call("POST", path, {**body, "dry_run": True})
         if status >= 400:
             return self._result(status, preview)

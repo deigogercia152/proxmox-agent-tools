@@ -1,6 +1,6 @@
 name: infra-brain
 
-# Shared hardening for the two services that talk to Proxmox and the vault.
+# Shared hardening for the services that talk to Proxmox, the targets and the vault.
 x-hardened: &hardened
   restart: unless-stopped
   read_only: true
@@ -22,7 +22,8 @@ services:
     environment:
       # Bound the confirmation dialogs; an unanswered dialog is treated as a refusal.
       WEBSOCKET_EVENT_CALLER_TIMEOUT: "300"
-    networks: [tools]
+    # runner: only the native tool (Valves key) calls it; no other credential lives here.
+    networks: [tools, runner]
 
   tools-server:
     <<: *hardened
@@ -33,21 +34,38 @@ services:
       # Paths in every tool are relative to this root: documentacion/..., buenas-practicas/...
       - ./vault:/data/vault:ro
     # Not published: only reachable from open-webui as http://tools-server:8000.
-    networks: [tools]
+    networks: [tools, runner]
 
-  executor:
+  runner:
     <<: *hardened
-    build: ./executor
-    container_name: executor
-    # Owner of ./vault so nextcloudcmd can sync the notes the executor writes.
+    build: ./runner
+    container_name: runner
+    # Owner of ./vault so nextcloudcmd can sync the notes the runner writes.
     user: "${VAULT_UID:-1000}:${VAULT_GID:-1000}"
-    env_file: ./config/executor.env
+    env_file: ./config/runner.env
+    tmpfs: ["/tmp:size=512m"]
     volumes:
-      # Writes are limited to the allowed folders (VAULT_FOLDERS) by the executor itself.
+      # Writes are limited to the allowed folders (VAULT_FOLDERS) by the runner itself.
       - ./vault:/data/vault:rw
-    # Not published and NOT registered as a tool server in Open WebUI: only the native
-    # tool calls it as http://executor:8001 with EXECUTOR_API_KEY from its Valves.
-    networks: [tools]
+      # IaC repo (inventory, roles, applied plans) and plan bundles. Open WebUI mounts neither.
+      - ./iac:/data/iac:rw
+      - ./runner-data:/data/runner:rw
+    # The only container with SSH keys. Files live in ./secrets (git-ignored, mode 0400).
+    secrets: [diag_ssh_key, ansible_ssh_key, known_hosts, vault_password]
+    # Not published and NOT registered as a tool server in Open WebUI. Reachable only on the
+    # runner network: tools-server uses the read key, the native tool uses the write key.
+    networks: [runner]
+
+secrets:
+  diag_ssh_key:
+    file: ./secrets/diag_ssh_key
+  ansible_ssh_key:
+    file: ./secrets/ansible_ssh_key
+  known_hosts:
+    file: ./secrets/known_hosts
+  vault_password:
+    file: ./secrets/vault_password
 
 networks:
   tools: {}
+  runner: {}

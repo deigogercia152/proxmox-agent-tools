@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 from .actions import ActionService, GuestNotInPool, PolicyViolation
 from .schemas import CreateLxc, CreateVm, PowerAction
 
-log = logging.getLogger("executor.proxmox")
+log = logging.getLogger("runner.proxmox")
 
 
 def build_router(service: ActionService | None) -> APIRouter:

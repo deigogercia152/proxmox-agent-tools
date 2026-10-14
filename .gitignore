@@ -234,3 +234,8 @@ uv.lock
 vault/
 open-webui-data/
 config/*.env
+
+# Runner secrets, IaC repo and plan bundles (local to the management VM)
+secrets/
+iac/
+runner-data/
