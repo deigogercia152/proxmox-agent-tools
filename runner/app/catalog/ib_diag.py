@@ -79,7 +79,7 @@ _DENY_PARTS = re.compile(
     r"id_[a-z0-9]+|[^/]*\.(pem|key|p12|pfx|kdbx|keytab|crt))(/|$)",
     re.IGNORECASE,
 )
-_DENY_WORDS = re.compile(r"key|secret|token|passw|credential|\.env", re.IGNORECASE)
+_DENY_WORDS = re.compile(r"key|secret|token|passw|credential|\.env|netrc|pgpass|_history|\.ovpn|\.kube", re.IGNORECASE)
 _DENY_PREFIXES = ("/root", "/etc/ssh/ssh_host_", "/etc/pve/priv", "/etc/sudoers", "/etc/ib-")
 
 
