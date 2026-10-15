@@ -239,3 +239,6 @@ config/*.env
 secrets/
 iac/
 runner-data/
+
+
+config/pve-root-ca.pem
