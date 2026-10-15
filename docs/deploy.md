@@ -34,7 +34,8 @@ Then in Open WebUI (as admin):
 | "Document the cluster in documentacion/overview.md" | One dialog *Allow documentation writes?*, then the note appears in Obsidian after the next sync. |
 | "Add a best practice about pinned image tags" | A dialog with the diff of `buenas-practicas/...`, every time. |
 | "Reboot guest 1000" | Dialog with the plan from the runner; nothing happens until you click OK. |
-| "Deploy Vaultwarden on media" | `propose_plan`: a dialog with the real `--check --diff` output and the plan hash. |
+| "Deploy Vaultwarden on media" | `propose_plan`: the real `--check --diff` report attached below the reply as a source, no dialog. |
+| "Apply it" | `apply_plan`: a short dialog with the plan id, hash, targets and warnings; nothing runs until you click OK. |
 | "Reboot the management VM" / "read logs on management" | Refused: `403 ... is protected`. |
 
 ## Vault sync (nextcloudcmd)

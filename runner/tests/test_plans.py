@@ -224,11 +224,23 @@ def test_refused_plans_never_reach_ansible(env, override, needle):
     assert ansible.calls == []
 
 
+def test_confirm_text_is_short_and_bound_to_the_hash(env):
+    client, _, _, _, _ = env
+    plan = _propose(client, health_checks=[{"target": "media", "port": 8080}]).json()
+    confirm = plan["confirm"]
+    assert plan["hash"][:16] in confirm and plan["id"] in confirm
+    assert "Targets: media" in confirm and "Snapshots before apply: media" in confirm
+    assert "Changes: 1" in confirm and "restart (command)" in confirm
+    assert "+image: vw" not in confirm  # diffs stay in the full report
+    assert len(confirm.splitlines()) <= 15
+
+
 def test_host_plans_are_highlighted_and_need_a_phase(env):
     client, _, _, _, _ = env
     plan = _propose(client, playbook="- hosts: pve\n  tasks: [{apt: {name: x}}]", phase="1/2").json()
     assert plan["tier"] == "host"
     assert "changes the Proxmox HOST" in plan["dialog"]
+    assert "changes the Proxmox HOST" in plan["confirm"]
 
 
 def test_plans_need_the_write_key(env):

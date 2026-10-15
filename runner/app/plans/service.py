@@ -150,7 +150,7 @@ class PlanService:
                 self._save(state)
 
     def view(self, state: dict[str, Any]) -> dict[str, Any]:
-        return {**state, "dialog": report.dialog(state)}
+        return {**state, "dialog": report.dialog(state), "confirm": report.confirm(state)}
 
     def get(self, plan_id: str) -> dict[str, Any]:
         return self.view(self._load(plan_id))

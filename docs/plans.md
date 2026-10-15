@@ -8,8 +8,10 @@ The model writes a playbook. The runner rehearses it, and you approve the **real
 propose_plan ─▶ pre-check filter ─▶ frozen bundle (sha256) ─▶ ansible-playbook --check --diff
                      │ refused: errors back to the model, nothing ran
                      ▼
-        dialog rendered by the runner from the rehearsal ─▶ OK? ─▶ approve(hash)
-                                                             └▶ Cancel: rejected, model asks what to change
+        full report rendered by the runner, attached to the reply as a source (you read it with scroll)
+                     ▼
+apply_plan(id) when you ask ─▶ short dialog: id, hash, targets, warnings ─▶ OK? ─▶ approve(hash)
+                                                                          └▶ Cancel: rejected, model asks what to change
 approve ─▶ hash + bytes on disk verified ─▶ snapshots ─▶ apply (stops at first failure)
         ─▶ health checks ─▶ documentation note ─▶ commit in iac/plans/
 ```
@@ -18,7 +20,8 @@ approve ─▶ hash + bytes on disk verified ─▶ snapshots ─▶ apply (stop
 |------|-----------|
 | Pre-check filter | Runs before Ansible starts. It refuses anything that would run on the runner during `--check`; see the table below. |
 | Bundle | The playbook, its `files/` and `templates/`, a copy of `iac/roles`, a fixed `ansible.cfg`, encrypted secrets, and an inventory with **only** allowed targets and the runner's connection settings. Every byte is covered by the hash. |
-| Dialog | Shows the tier, targets, hash, changed tasks with diffs and the doc diff. Flagged separately: tasks check mode cannot predict (`shell`, `command`, `raw`, `script`), host-tier plans, and a failed rehearsal. |
+| Report | Attached to the reply as a source, not as message text: it scrolls, and it is not sent back to the model on later turns. Shows the tier, targets, hash, changed tasks with diffs and the doc diff. Flagged separately: tasks check mode cannot predict (`shell`, `command`, `raw`, `script`), host-tier plans, and a failed rehearsal. |
+| Dialog | Open WebUI's confirmation cannot scroll, so `apply_plan` shows a short summary: title, tier, targets, hash, the same warnings and the change count. Approve only if the id and hash match the report you read. |
 | Approve | Accepted only for a `checked` plan, only with its exact hash, and only if the bundle still hashes to it. One apply runs at a time. |
 | Snapshots | Before apply, each VM/LXC target gets a Proxmox snapshot `ib-<plan id>` (disk only). Guests whose storage cannot snapshot are listed in the dialog. The host has no snapshot: `/etc/network/interfaces`, `/etc/default/grub`, `/etc/kernel/cmdline`, `/etc/modules`, `/etc/fstab` and `/etc/hosts` are copied into the plan directory first. If a snapshot fails, nothing is applied. |
 | Apply | `any_errors_fatal`: the first failure stops everything. Continuing needs a new plan. |
