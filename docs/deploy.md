@@ -21,7 +21,7 @@ Three different keys: `TOOLS_API_KEY` (Open WebUI → tools-server), `RUNNER_REA
 Then in Open WebUI (as admin):
 
 1. **Read tools** — Admin Settings → External Tools → add OpenAPI server `http://tools-server:8000`, auth *Bearer* with `TOOLS_API_KEY`.
-2. **Write tools** — Workspace → Tools → new tool → paste `openwebui/infra_brain_actions.py` → open its Valves and set `runner_api_key` to `RUNNER_API_KEY`.
+2. **Write tools** — installed and updated by the one-shot `tool-sync` service on every `docker compose up`; never paste the code by hand. Once: Admin Settings → General → enable API keys, create an API key for your admin user (Settings → Account), copy `config/tool-sync.env.example` to `config/tool-sync.env` and set `OPEN_WEBUI_ADMIN_KEY` (and optionally `RUNNER_API_KEY`, used as the `runner_api_key` valve only when the tool is first created). Check the result with `docker compose logs tool-sync`: `created`, `updated` or `unchanged`. If you created the tool by hand before, set `TOOL_ID` to its id or delete it first.
 3. Enable both for your model (Workspace → Models → Tools).
 4. Admin Settings → General → disable new sign-ups: your Open WebUI login is the approval key.
 
