@@ -95,8 +95,8 @@ def parse(raw: str, check: bool) -> dict[str, Any]:
     return {"ok": not failed, "check": check, "tasks": tasks, "stats": stats}
 
 
-def dialog(plan: dict[str, Any]) -> str:
-    """Markdown message for the Open WebUI confirmation, built only from runner data."""
+def _header(plan: dict[str, Any]) -> list[str]:
+    """What the plan is, where it runs and every warning: shared by the full report and the confirmation."""
     report = plan["check"]
     lines = [
         f"**{plan['title']}**",
@@ -112,11 +112,34 @@ def dialog(plan: dict[str, Any]) -> str:
         lines.append("Snapshots before apply: " + ", ".join(plan["snapshots"]))
     if plan.get("no_snapshot"):
         lines.append("⚠️ No snapshot possible for: " + ", ".join(plan["no_snapshot"]))
+    return lines
+
+
+def _changes(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    return [t for t in plan["check"]["tasks"] if t["status"] in ("changed", "failed", "unreachable")]
+
+
+def confirm(plan: dict[str, Any]) -> str:
+    """Short text for the Open WebUI confirmation, which cannot scroll: the full report is shown in the chat."""
+    flagged = [t for t in plan["check"]["tasks"] if t.get("unpredictable")]
+    lines = _header(plan)
+    lines.append(f"Changes: {len(_changes(plan))}" + (f" · not predictable in check mode: {len(flagged)}" if flagged else ""))
+    lines += [f"- ⚠️ {t['host']}: {t['task']} ({t['module']})" for t in flagged[:3]]
+    if len(flagged) > 3:
+        lines.append(f"- ... and {len(flagged) - 3} more")
+    lines.append(f"\nApprove only if this matches the full report of plan `{plan['id']}` in the chat.")
+    return "\n".join(lines)
+
+
+def dialog(plan: dict[str, Any]) -> str:
+    """Full Markdown report of the rehearsal, built only from runner data."""
+    report = plan["check"]
+    lines = _header(plan)
     flagged = [t for t in report["tasks"] if t.get("unpredictable")]
     if flagged:
         lines.append("\n⚠️ **Not predictable in check mode** (shell/command run only on apply):")
         lines += [f"- {t['host']}: {t['task']} ({t['module']})" for t in flagged]
-    changes = [t for t in report["tasks"] if t["status"] in ("changed", "failed", "unreachable")]
+    changes = _changes(plan)
     lines.append(f"\n**Changes ({len(changes)})**")
     for t in changes:
         lines.append(f"- [{t['status']}] {t['host']}: {t['task'] or t['module']}")

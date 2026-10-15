@@ -142,30 +142,86 @@ def test_create_executes_the_vmid_shown_in_the_dialog(tools):
     assert execute["dry_run"] is False
 
 
-CHECKED = {"id": "a" * 16, "hash": "h" * 64, "status": "checked", "dialog": "**Deploy**\n- [changed] media: compose", "check": {"tasks": []}}
+CHECKED = {
+    "id": "a" * 16,
+    "title": "Deploy",
+    "hash": "h" * 64,
+    "status": "checked",
+    "dialog": "**Deploy**\n- [changed] media: compose\n```diff\n+image: vw\n```",
+    "confirm": "**Deploy**\nPlan hash: `hhhh`\nChanges: 1",
+    "check": {"tasks": []},
+}
+PID = "a" * 16
 
 
-def test_plan_dialog_shows_the_runner_report_and_approves_the_exact_hash(tools):
+class Emitter:
+    """Fake __event_emitter__: records every event."""
+
+    def __init__(self):
+        self.events = []
+
+    async def __call__(self, event):
+        self.events.append(event)
+
+
+def test_propose_attaches_the_full_report_and_applies_nothing(tools):
     tools.responses[("POST", "/plans")] = (200, CHECKED)
-    tools.responses[("POST", f"/plans/{'a' * 16}/approve")] = (200, {**CHECKED, "status": "applying"})
-    tools.responses[("GET", f"/plans/{'a' * 16}")] = (200, {**CHECKED, "status": "applied", "apply": {"tasks": []}})
+    dialog, emitter = Dialog(True), Emitter()
+    result = json.loads(run(tools.propose_plan("Deploy", "- hosts: media", __event_call__=dialog, __event_emitter__=emitter)))
+    sources = [e["data"] for e in emitter.events if e["type"] == "citation"]
+    assert sources[0]["document"] == [CHECKED["dialog"]]
+    assert PID in sources[0]["source"]["name"]
+    assert dialog.prompts == []
+    assert not any(c[1].endswith(("/approve", "/reject")) for c in tools.calls)
+    assert result["status"] == "checked" and result["id"] == PID
+    assert "+image: vw" not in json.dumps(result)  # the model never gets the report
+    assert "apply_plan" in result["next"]
+
+
+def test_apply_shows_the_short_confirmation_and_approves_the_exact_hash(tools):
+    tools.responses[("GET", f"/plans/{PID}")] = (200, CHECKED)
+    tools.responses[("POST", f"/plans/{PID}/approve")] = (200, {**CHECKED, "status": "applying"})
     dialog = Dialog(True)
-    result = json.loads(run(tools.propose_plan("Deploy", "- hosts: media", __event_call__=dialog)))
-    assert dialog.prompts[0]["data"]["message"] == CHECKED["dialog"]
+
+    async def applied(method, path, body=None, timeout_seconds=None):
+        tools.calls.append((method, path, body))
+        if path.endswith("/approve"):
+            tools.responses[("GET", f"/plans/{PID}")] = (200, {**CHECKED, "status": "applied", "apply": {"tasks": []}})
+        return tools.responses.get((method, path), (200, {}))
+
+    tools._call = applied
+    result = json.loads(run(tools.apply_plan(PID, __event_call__=dialog)))
+    assert dialog.prompts[0]["data"]["message"] == CHECKED["confirm"]
     approve = [c for c in tools.calls if c[1].endswith("/approve")][0]
     assert approve[2] == {"hash": "h" * 64}
     assert result["status"] == "applied"
 
 
 def test_rejected_plan_is_never_approved(tools):
-    tools.responses[("POST", "/plans")] = (200, CHECKED)
+    tools.responses[("GET", f"/plans/{PID}")] = (200, CHECKED)
     for answer in (False, {"error": "Event call timed out."}):
         tools.calls.clear()
-        result = run(tools.propose_plan("Deploy", "- hosts: media", __event_call__=Dialog(answer)))
+        result = run(tools.apply_plan(PID, __event_call__=Dialog(answer)))
         assert "rejected" in result and "revises" in result
         paths = [c[1] for c in tools.calls]
         assert not any(p.endswith("/approve") for p in paths)
         assert paths[-1].endswith("/reject")
+
+
+@pytest.mark.parametrize("state", ["applied", "rejected", "applying", "failed"])
+def test_only_a_checked_plan_reaches_the_dialog(tools, state):
+    tools.responses[("GET", f"/plans/{PID}")] = (200, {**CHECKED, "status": state})
+    dialog = Dialog(True)
+    result = json.loads(run(tools.apply_plan(PID, __event_call__=dialog)))
+    assert result["ok"] is False and result["status"] == state
+    assert dialog.prompts == []
+    assert [c[1] for c in tools.calls] == [f"/plans/{PID}"]
+
+
+def test_get_plan_hides_the_dialog_texts(tools):
+    tools.responses[("GET", f"/plans/{PID}")] = (200, CHECKED)
+    result = json.loads(run(tools.get_plan(PID)))
+    assert "dialog" not in result and "confirm" not in result
 
 
 def test_plan_refused_by_the_filter_skips_the_dialog(tools):

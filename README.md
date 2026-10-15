@@ -26,7 +26,7 @@ tools-server ──read key──▶ runner /catalog     closed list of diagnost
 |------|------------|
 | `tools-server/` | Read API (FastAPI/OpenAPI): `read_guidelines`, `read_docs`, `read_note` (`.md` and `.canvas`, vault-root paths), `get_cluster_overview`, `list_guests`, `get_guest`, `get_task_status`, and diagnostics forwarded to the runner: `list_targets`, `logs`, `docker_logs`, `service_status`, `docker_ps`, `docker_inspect`, `disk_usage`, `memory`, `zpool_status`, `smart`, `listening_ports`, `http_check`, `read_file`, `services`, `compose_projects`, `os_info`, and `scan_target` (all of them for one machine, see [docs/doc-scan.md](docs/doc-scan.md)). |
 | `runner/` | Internal only, the one component with credentials: diagnostics catalog (`ib-diag`), doc notes, policy-bound LXC/VM create and power actions. See [ADR 0001](docs/adr/0001-ansible-runner.md). |
-| `openwebui/` | Native Open WebUI tool that shows the confirmation dialogs and calls the runner: doc writes, `create_lxc`, `create_vm`, `power_guest`, `propose_plan`, `get_plan`. |
+| `openwebui/` | Native Open WebUI tool that shows the confirmation dialogs and calls the runner: doc writes, `create_lxc`, `create_vm`, `power_guest`, `propose_plan`, `apply_plan`, `get_plan`. |
 | `ansible/` | One-off bootstrap you run by hand: `diag` and `ansible` users on the host and VMs. See [docs/bootstrap.md](docs/bootstrap.md). |
 | `config/` | `*.env.example` files; real `*.env` files are git-ignored. |
 | `docs/` | Proxmox setup, deployment, bootstrap and [Ansible plans](docs/plans.md). |
