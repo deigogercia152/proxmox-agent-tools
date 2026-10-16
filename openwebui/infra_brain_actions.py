@@ -1,7 +1,7 @@
 """
 title: Infra-Brain Actions
 description: Human-confirmed writes: Home Lab doc notes, Proxmox LXC/VM actions and Ansible plans.
-version: 2.0.0
+version: 2.1.0
 requirements: aiohttp
 """
 
@@ -255,6 +255,16 @@ class Tools:
             await emitter({"type": "status", "data": {"description": text, "done": done}})
 
     @staticmethod
+    async def _source(emitter: EventEmitter, name: str, content: str) -> None:
+        if emitter is not None:
+            await emitter(
+                {
+                    "type": "citation",
+                    "data": {"document": [content], "metadata": [{"source": name}], "source": {"name": name}},
+                }
+            )
+
+    @staticmethod
     def _plan_result(plan: dict) -> str:
         """What the model gets back: status and per-task outcome, never the secret values."""
         keep = ("id", "status", "tier", "phase", "targets", "error", "health", "doc_result", "recorded")
@@ -279,8 +289,9 @@ class Tools:
         __event_emitter__: EventEmitter = None,
     ) -> str:
         """
-        Propose an Ansible playbook. The runner rehearses it (--check --diff), the user approves the REAL
-        rehearsal output in a dialog, and only then it is applied, exactly as rehearsed.
+        Propose an Ansible playbook. The runner rehearses it (--check --diff) and the full rehearsal report is
+        attached to your reply for the user to read. Nothing is applied here: when the user says to apply it,
+        call apply_plan with the returned id. Never call apply_plan on your own initiative.
         Investigate first with the read tools and follow read_guidelines. Write the documentation note
         for the change in the same plan. Never put secret values in the plan: reference
         {{ secret_<name> }} (the runner generates and encrypts it) on tasks with no_log: true and diff: false.
@@ -320,9 +331,35 @@ class Tools:
             await self._status(__event_emitter__, f"Plan {plan.get('id')} is {plan.get('status')}.", done=True)
             return self._plan_result(plan)
 
-        # The dialog text is rendered by the runner from the rehearsal, never by the model.
+        # The report is rendered by the runner from the rehearsal, never by the model. It goes to the
+        # message sources: readable with scroll, and not sent back to the model on the next turns.
+        await self._source(__event_emitter__, f"Plan {plan['id']}: {plan['title']}", plan["dialog"])
+        await self._status(__event_emitter__, f"Plan {plan['id']} rehearsed. Waiting for you to review it.", done=True)
+        return json.dumps(
+            {
+                **json.loads(self._plan_result(plan)),
+                "next": (
+                    f"Tell the user the full rehearsal report of plan {plan['id']} is attached below your reply. "
+                    "Do not repeat it. Call apply_plan only when the user asks to apply it."
+                ),
+            },
+            ensure_ascii=False,
+        )
+
+    async def apply_plan(self, plan_id: str, __event_call__: EventCall = None, __event_emitter__: EventEmitter = None) -> str:
+        """
+        Apply a rehearsed plan, exactly as rehearsed. Only call it when the user asks to apply that plan.
+        The user must confirm it in a dialog showing the plan id, hash, targets and warnings.
+        :param plan_id: Plan id returned by propose_plan.
+        """
+        status, plan = await self._call("GET", f"/plans/{plan_id}")
+        if status >= 400:
+            return self._result(status, plan)
+        if plan.get("status") != "checked":
+            return json.dumps({"ok": False, "id": plan_id, "status": plan.get("status"), "error": "Only a rehearsed (checked) plan can be applied."})
+
         await self._status(__event_emitter__, "Waiting for your approval...")
-        if not await _confirm(__event_call__, f"Apply plan {plan['id']}?", plan["dialog"]):
+        if not await _confirm(__event_call__, f"Apply plan {plan['id']}?", plan["confirm"]):
             await self._call("POST", f"/plans/{plan['id']}/reject")
             await self._status(__event_emitter__, "Plan rejected.", done=True)
             return (
@@ -330,6 +367,7 @@ class Tools:
                 f"a new version with revises='{plan['id']}'."
             )
 
+        # The runner applies only the bundle whose hash the user just approved.
         status, started = await self._call("POST", f"/plans/{plan['id']}/approve", {"hash": plan["hash"]})
         if status >= 400:
             await self._status(__event_emitter__, "The runner refused the approval.", done=True)
@@ -359,6 +397,7 @@ class Tools:
         if status >= 400:
             return self._result(status, plan)
         plan.pop("dialog", None)
+        plan.pop("confirm", None)
         return json.dumps({"ok": True, **plan}, ensure_ascii=False)
 
     async def rollback_plan(self, plan_id: str, __event_call__: EventCall = None, __event_emitter__: EventEmitter = None) -> str:

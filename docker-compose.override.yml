@@ -1,0 +1,8 @@
+services:
+  tools-server:
+    volumes:
+      - ./config/pve-root-ca.pem:/certs/pve-root-ca.pem:ro
+  runner:
+    volumes:
+      - ./config/pve-root-ca.pem:/certs/pve-root-ca.pem:ro
+      - /etc/passwd:/etc/passwd:ro

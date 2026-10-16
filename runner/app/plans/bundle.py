@@ -25,7 +25,6 @@ ANSIBLE_CFG = """\
 inventory = inventory.yml
 roles_path = roles
 stdout_callback = ansible.posix.json
-callbacks_enabled =
 host_key_checking = True
 retry_files_enabled = False
 any_errors_fatal = True

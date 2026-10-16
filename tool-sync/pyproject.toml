@@ -1,0 +1,13 @@
+[project]
+name = "infra-brain-tool-sync"
+version = "1.0.0"
+description = "Installs or updates the Infra-Brain native tool in Open WebUI on every deploy (standard library only)"
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

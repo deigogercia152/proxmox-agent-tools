@@ -56,6 +56,25 @@ services:
     # runner network: tools-server uses the read key, the native tool uses the write key.
     networks: [runner]
 
+  tool-sync:
+    # One-shot: installs or updates openwebui/infra_brain_actions.py in Open WebUI on every
+    # `docker compose up`, so the tool always matches this checkout. Exits when done.
+    <<: *hardened
+    image: python:3.12.8-alpine
+    container_name: tool-sync
+    restart: "no"
+    command: ["python", "/app/sync.py"]
+    # The Open WebUI admin key lives only here: not in the runner, not in Open WebUI's tools.
+    # Optional so a missing file never blocks the stack: tool-sync then exits saying what is missing.
+    env_file:
+      - path: ./config/tool-sync.env
+        required: false
+    volumes:
+      - ./tool-sync/sync.py:/app/sync.py:ro
+      - ./openwebui/infra_brain_actions.py:/tool/infra_brain_actions.py:ro
+    depends_on: [open-webui]
+    networks: [tools]
+
 secrets:
   diag_ssh_key:
     file: ./secrets/diag_ssh_key
