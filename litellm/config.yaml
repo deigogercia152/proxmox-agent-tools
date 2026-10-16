@@ -1,0 +1,25 @@
+# LiteLLM proxy between Open WebUI and Anthropic. Open WebUI keeps speaking the OpenAI format;
+# LiteLLM calls the native Messages API, where prompt caching works (the OpenAI-compatible
+# endpoint at api.anthropic.com/v1 does not cache). See docs/llm-proxy.md.
+model_list:
+  - model_name: claude-haiku-5-5
+    litellm_params:
+      model: anthropic/claude-haiku-5-5
+      api_key: os.environ/ANTHROPIC_API_KEY
+      # LiteLLM defaults to 4096 when the client sends none, which cuts long doc notes mid tool call.
+      max_tokens: 32000
+      # Cache breakpoints added to every request:
+      # - the system prompt (with the tool schemas before it, the fixed part of each call);
+      # - the last message, so the next call of the same chat reads the whole history from cache.
+      cache_control_injection_points:
+        - location: message
+          role: system
+        - location: message
+          index: -1
+
+litellm_settings:
+  # Open WebUI may send OpenAI-only parameters; drop them instead of failing the request.
+  drop_params: true
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
