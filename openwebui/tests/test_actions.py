@@ -110,6 +110,39 @@ def test_guideline_write_shows_the_runner_diff_every_time(tools):
     assert ("GET", "/docs/grants/c1") not in [c[:2] for c in tools.calls]
 
 
+def test_long_guideline_diff_is_cut_in_the_dialog_and_attached_in_full(tools):
+    diff = "\n".join(f"+line {i}" for i in range(300)) + "\n-old line"
+    tools.responses[PREVIEW] = (200, {"file": "buenas-practicas/docker.md", "needs_diff_confirmation": True, "diff": diff})
+    dialog, emitter = Dialog(True), Emitter()
+    run(tools.create_doc_note("buenas-practicas/docker.md", "x", __chat_id__="c1", __event_call__=dialog, __event_emitter__=emitter))
+    message = dialog.prompts[0]["data"]["message"]
+    assert len(message) <= 3000 and message.count("\n") <= 40
+    assert "+line 0" in message and "+line 299" not in message
+    assert "+300 / -1" in message
+    sources = [e["data"] for e in emitter.events if e["type"] == "citation"]
+    assert sources[0]["document"] == [f"```diff\n{diff}\n```"]
+    assert "buenas-practicas/docker.md" in sources[0]["source"]["name"]
+    assert ("POST", "/docs/notes") in [c[:2] for c in tools.calls]
+
+
+def test_single_huge_diff_line_is_cut_and_attached(tools):
+    diff = "+" + "x" * 5000
+    tools.responses[PREVIEW] = (200, {"file": "buenas-practicas/a.canvas", "needs_diff_confirmation": True, "diff": diff})
+    dialog, emitter = Dialog(True), Emitter()
+    run(tools.create_doc_note("buenas-practicas/a.canvas", "x", __chat_id__="c1", __event_call__=dialog, __event_emitter__=emitter))
+    message = dialog.prompts[0]["data"]["message"]
+    assert len(message) <= 3000 and "+xxx" in message
+    assert [e["type"] for e in emitter.events] == ["citation"]
+
+
+def test_short_guideline_diff_is_shown_whole_without_attachment(tools):
+    tools.responses[PREVIEW] = (200, {"file": "buenas-practicas/x.md", "needs_diff_confirmation": True, "diff": "+a\n-b"})
+    dialog, emitter = Dialog(True), Emitter()
+    run(tools.create_doc_note("buenas-practicas/x.md", "x", __chat_id__="c1", __event_call__=dialog, __event_emitter__=emitter))
+    assert dialog.prompts[0]["data"]["message"] == "```diff\n+a\n-b\n```"
+    assert emitter.events == []
+
+
 def test_rejected_guideline_diff_is_not_written(tools):
     tools.responses[PREVIEW] = (200, {"file": "buenas-practicas/x.md", "needs_diff_confirmation": True, "diff": "+x"})
     result = run(tools.create_doc_note("buenas-practicas/x.md", "x", __chat_id__="c1", __event_call__=Dialog(False)))

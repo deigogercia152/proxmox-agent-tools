@@ -1,7 +1,7 @@
 """
 title: Infra-Brain Actions
 description: Human-confirmed writes: Home Lab doc notes, Proxmox LXC/VM actions and Ansible plans.
-version: 2.1.0
+version: 2.2.0
 requirements: aiohttp
 """
 
@@ -31,6 +31,36 @@ async def _confirm(event_call: EventCall, title: str, message: str) -> bool:
 
 def _lines(plan: dict) -> str:
     return "\n".join(f"- {key}: {value}" for key, value in plan.items())
+
+
+# The confirmation dialog has no scroll: a longer diff pushes the OK button off the screen.
+DIALOG_DIFF_LINES = 30
+DIALOG_DIFF_CHARS = 2500
+
+
+def _dialog_diff(diff: str) -> tuple[str, bool]:
+    """Return the dialog text for a diff and whether it was cut (the full diff then goes to the chat)."""
+    lines = diff.splitlines()
+    shown, size, cut = [], 0, len(lines) > DIALOG_DIFF_LINES
+    for line in lines[:DIALOG_DIFF_LINES]:
+        if size + len(line) > DIALOG_DIFF_CHARS:
+            # A single huge line (e.g. one-line canvas JSON) is shown cut rather than not at all.
+            if not shown:
+                shown.append(line[:DIALOG_DIFF_CHARS] + " …")
+            cut = True
+            break
+        shown.append(line)
+        size += len(line) + 1
+    block = "```diff\n" + "\n".join(shown) + "\n```"
+    if not cut:
+        return block, False
+    added = sum(1 for line in lines if line.startswith("+") and not line.startswith("+++"))
+    removed = sum(1 for line in lines if line.startswith("-") and not line.startswith("---"))
+    note = (
+        f"Showing the first {len(shown)} of {len(lines)} lines (+{added} / -{removed}). "
+        "The full diff is attached to the reply as a source: read it before approving."
+    )
+    return f"{note}\n\n{block}", True
 
 
 class Tools:
@@ -86,7 +116,9 @@ class Tools:
         status, payload = await self._call("POST", "/docs/grants", {"chat_id": chat_id, "hours": hours})
         return None if status == 200 else self._result(status, payload)
 
-    async def _write_note(self, method: str, body: dict, chat_id: Optional[str], event_call: EventCall) -> str:
+    async def _write_note(
+        self, method: str, body: dict, chat_id: Optional[str], event_call: EventCall, emitter: EventEmitter = None
+    ) -> str:
         if not chat_id:
             return "Doc writes are only available inside a chat."
         # The runner validates the path and content and computes the real diff.
@@ -95,11 +127,10 @@ class Tools:
             return self._result(status, preview)
         if preview.get("needs_diff_confirmation"):
             # Guidelines steer the assistant itself: every change is approved on its own diff.
-            approved = await _confirm(
-                event_call,
-                f"Change best practice {preview['file']}?",
-                f"```diff\n{preview['diff']}\n```",
-            )
+            message, cut = _dialog_diff(preview["diff"])
+            if cut:
+                await self._source(emitter, f"diff {preview['file']}", f"```diff\n{preview['diff']}\n```")
+            approved = await _confirm(event_call, f"Change best practice {preview['file']}?", message)
             if not approved:
                 return "The user rejected this best-practices change. Do not retry unless the user asks."
             body = {**body, "confirmed": True}
@@ -115,6 +146,7 @@ class Tools:
         content: str,
         __chat_id__: Optional[str] = None,
         __event_call__: EventCall = None,
+        __event_emitter__: EventEmitter = None,
     ) -> str:
         """
         Create a NEW note (.md or .canvas) in the vault. Fails if it already exists.
@@ -123,7 +155,7 @@ class Tools:
         :param note: Vault-relative path starting with its folder, e.g. 'documentacion/servers/pve-node1.md'.
         :param content: Full content of the note.
         """
-        return await self._write_note("POST", {"note": note, "content": content}, __chat_id__, __event_call__)
+        return await self._write_note("POST", {"note": note, "content": content}, __chat_id__, __event_call__, __event_emitter__)
 
     async def update_doc_note(
         self,
@@ -132,6 +164,7 @@ class Tools:
         expected_sha256: str,
         __chat_id__: Optional[str] = None,
         __event_call__: EventCall = None,
+        __event_emitter__: EventEmitter = None,
     ) -> str:
         """
         Replace the content of an EXISTING vault note (.md or .canvas). First read it with read_note and pass
@@ -142,7 +175,7 @@ class Tools:
         :param expected_sha256: sha256 returned by read_note.
         """
         body = {"note": note, "content": content, "expected_sha256": expected_sha256}
-        return await self._write_note("PUT", body, __chat_id__, __event_call__)
+        return await self._write_note("PUT", body, __chat_id__, __event_call__, __event_emitter__)
 
     async def get_proxmox_policy(self) -> str:
         """
