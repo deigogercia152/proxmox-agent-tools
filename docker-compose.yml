@@ -23,7 +23,23 @@ services:
       # Bound the confirmation dialogs; an unanswered dialog is treated as a refusal.
       WEBSOCKET_EVENT_CALLER_TIMEOUT: "300"
     # runner: only the native tool (Valves key) calls it; no other credential lives here.
-    networks: [tools, runner]
+    # llm: the LiteLLM proxy, so Claude requests go through the native API with prompt caching.
+    networks: [tools, runner, llm]
+
+  litellm:
+    image: ghcr.io/berriai/litellm:${LITELLM_TAG:-v1.102.1}
+    container_name: litellm
+    restart: unless-stopped
+    # Not read_only: LiteLLM writes runtime files inside the image.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    # Required: without LITELLM_MASTER_KEY the proxy would accept requests from anyone on its network.
+    env_file: ./config/litellm.env
+    volumes:
+      - ./litellm/config.yaml:/app/config.yaml:ro
+    # Not published: only open-webui reaches it, as http://litellm:4000/v1.
+    networks: [llm]
 
   tools-server:
     <<: *hardened
@@ -88,3 +104,4 @@ secrets:
 networks:
   tools: {}
   runner: {}
+  llm: {}
