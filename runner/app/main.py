@@ -41,7 +41,7 @@ def build_plans(settings: Settings, writer: NoteWriter, catalog: CatalogService 
     hooks = SafetyHooks(
         inventory=lambda: load_inventory(settings),
         snapshots=snapshots,
-        transport=SshTransport(settings.ssh_dir / "diag_ssh_key", settings.ssh_dir / "known_hosts"),
+        transport=SshTransport(settings.ssh_dir / "diag_ssh_key", settings.ssh_dir / "known_hosts", user=settings.read_user),
         catalog_run=catalog.run if catalog else None,
         data_dir=settings.data_dir,
     )
@@ -57,6 +57,7 @@ def build_plans(settings: Settings, writer: NoteWriter, catalog: CatalogService 
         protected_vmids=settings.policy.protected_vmids,
         protected_addresses=settings.management_addresses,
         allow_pct_remote=settings.allow_pct_remote,
+        write_user=settings.write_user,
         recorder=git_recorder(settings.iac_dir),
         hooks=hooks,
     )
@@ -73,7 +74,7 @@ def create_app(
     if actions is None and settings.pve_host:
         actions = ActionService(settings.policy, ProxmoxApiWriter(settings))
     if catalog is None and settings.read_key:
-        transport = SshTransport(settings.ssh_dir / "diag_ssh_key", settings.ssh_dir / "known_hosts")
+        transport = SshTransport(settings.ssh_dir / "diag_ssh_key", settings.ssh_dir / "known_hosts", user=settings.read_user)
         catalog = CatalogService(lambda: load_inventory(settings), transport)
 
     app = FastAPI(

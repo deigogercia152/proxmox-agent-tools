@@ -99,6 +99,7 @@ class PlanService:
         protected_vmids: tuple[int, ...] = (),
         protected_addresses: tuple[str, ...] = (),
         allow_pct_remote: bool = False,
+        write_user: str = "ansible",
         hooks: Hooks | None = None,
         recorder: Callable[[str, Path, dict], str | None] | None = None,
         parse_yaml: Callable[[str], Any] = _yaml,
@@ -116,6 +117,7 @@ class PlanService:
         self._protected_vmids = protected_vmids
         self._protected_addresses = protected_addresses
         self._allow_pct = allow_pct_remote
+        self._write_user = write_user
         self._hooks = hooks or NoHooks()
         self._record = recorder
         self._parse = parse_yaml
@@ -221,7 +223,7 @@ class PlanService:
             playbook=plan.playbook,
             files=plan.files,
             roles_dir=self._roles,
-            inventory_text=bundle.render_inventory(targets, inv, self._ssh),
+            inventory_text=bundle.render_inventory(targets, inv, self._ssh, self._write_user),
             secrets_text=secrets_text,
             meta=meta,
         )

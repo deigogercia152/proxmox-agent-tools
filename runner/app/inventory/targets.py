@@ -14,11 +14,14 @@ target, whatever the inventory says.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 KINDS = ("host", "vm", "lxc")
+# ib_read_user / ib_write_user: plain Unix names only, they end up in ssh and Ansible arguments.
+_USER = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 
 
 class InventoryError(ValueError):
@@ -41,6 +44,9 @@ class Target:
     vmid: int | None
     via: str | None
     groups: tuple[str, ...]
+    # SSH users for this target; None means the runner default (RUNNER_READ_USER / RUNNER_WRITE_USER).
+    read_user: str | None = None
+    write_user: str | None = None
 
     def public(self) -> dict[str, Any]:
         return {"name": self.name, "kind": self.kind, "vmid": self.vmid, "via": self.via, "groups": list(self.groups)}
@@ -56,6 +62,15 @@ def _walk(group: dict[str, Any] | None, name: str, inherited: dict[str, Any], pa
         entry["groups"].update(groups)
     for child, child_group in (group.get("children") or {}).items():
         _walk(child_group, child, merged, groups, out)
+
+
+def _user(host: str, host_vars: dict[str, Any], key: str) -> str | None:
+    if key not in host_vars:
+        return None
+    value = str(host_vars[key])
+    if not _USER.fullmatch(value):
+        raise InventoryError(f"{host}: {key} must be a plain Unix user name, got {value!r}")
+    return value
 
 
 def parse_inventory(data: dict[str, Any]) -> dict[str, Target]:
@@ -78,6 +93,8 @@ def parse_inventory(data: dict[str, Any]) -> dict[str, Target]:
             vmid=int(vmid) if vmid is not None else None,
             via=v.get("ib_via"),
             groups=tuple(sorted(entry["groups"])),
+            read_user=_user(name, v, "ib_read_user"),
+            write_user=_user(name, v, "ib_write_user"),
         )
         if kind in ("host", "vm") and not target.address:
             raise InventoryError(f"{name}: ib_kind={kind} needs ansible_host")
@@ -135,3 +152,7 @@ class Inventory:
         if target.kind == "lxc":
             return self.get(target.via).address  # type: ignore[arg-type,return-value]
         return target.address  # type: ignore[return-value]
+
+    def ssh_target(self, target: Target) -> Target:
+        """The target whose SSH account is used: the Proxmox host for an LXC, the target itself otherwise."""
+        return self.get(target.via) if target.kind == "lxc" else target  # type: ignore[arg-type]

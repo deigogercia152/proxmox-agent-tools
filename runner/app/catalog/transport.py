@@ -1,5 +1,5 @@
-"""SSH transport for the read catalog: always the `diag` user, whose key is bound
-to the ib-diag forced command on every target."""
+"""SSH transport for the read catalog: the read user (`diag`, or `agent` after the migration),
+whose read key is bound to the ib-diag forced command on every target."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ class TransportError(RuntimeError):
 
 
 class Transport(Protocol):
-    def run(self, address: str, command: str) -> tuple[int, str, str]: ...
+    def run(self, address: str, command: str, user: str | None = None) -> tuple[int, str, str]: ...
 
 
 @dataclass(frozen=True)
@@ -26,7 +26,7 @@ class SshTransport:
     user: str = "diag"
     timeout: int = 60
 
-    def argv(self, address: str, command: str) -> list[str]:
+    def argv(self, address: str, command: str, user: str | None = None) -> list[str]:
         return [
             "ssh",
             "-F", "/dev/null",
@@ -38,14 +38,14 @@ class SshTransport:
             "-o", "ConnectTimeout=10",
             "-o", "ForwardAgent=no",
             "-o", "ClearAllForwardings=yes",
-            "-l", self.user,
+            "-l", user or self.user,
             "--", address, command,
         ]  # fmt: skip
 
-    def run(self, address: str, command: str) -> tuple[int, str, str]:
+    def run(self, address: str, command: str, user: str | None = None) -> tuple[int, str, str]:
         try:
             proc = subprocess.run(
-                self.argv(address, command),
+                self.argv(address, command, user),
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=self.timeout,

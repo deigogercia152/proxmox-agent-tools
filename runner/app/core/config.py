@@ -32,6 +32,8 @@ class Policy:
     protected_vmids: tuple[int, ...] = ()
     lxc_templates: tuple[str, ...] = ()
     isos: tuple[str, ...] = ()
+    # Cloud-init templates (VMIDs) that guests may be cloned from.
+    vm_templates: tuple[int, ...] = ()
     storages: tuple[str, ...] = ()
     bridges: tuple[str, ...] = ()
     max_cores: int = 4
@@ -64,6 +66,11 @@ class Settings:
     data_dir: Path = Path("/data/runner")
     # LXC writes through community.proxmox.proxmox_pct_remote (see runner/requirements.yml).
     allow_pct_remote: bool = False
+    # Roles shipped with this repo (ansible/roles), copied into every bundle next to iac/roles.
+    managed_roles_dir: Path = Path("/app/managed-roles")
+    # SSH users when the inventory does not set ib_read_user / ib_write_user for a target.
+    read_user: str = "diag"
+    write_user: str = "ansible"
 
     @property
     def inventory_file(self) -> Path:
@@ -85,6 +92,7 @@ def load_settings() -> Settings:
         protected_vmids=tuple(int(v) for v in _list("PROTECTED_VMIDS")),
         lxc_templates=_list("ALLOWED_LXC_TEMPLATES"),
         isos=_list("ALLOWED_ISOS"),
+        vm_templates=tuple(int(v) for v in _list("ALLOWED_VM_TEMPLATES")),
         storages=_list("ALLOWED_STORAGES"),
         bridges=_list("ALLOWED_BRIDGES"),
         max_cores=_int("MAX_CORES", 4),
@@ -108,4 +116,7 @@ def load_settings() -> Settings:
         management_addresses=_list("MANAGEMENT_ADDRESSES"),
         data_dir=Path(os.environ.get("RUNNER_DATA_DIR", "/data/runner")),
         allow_pct_remote=os.environ.get("ALLOW_PCT_REMOTE", "false").strip().lower() in ("1", "true", "yes"),
+        managed_roles_dir=Path(os.environ.get("MANAGED_ROLES_DIR", "/app/managed-roles")),
+        read_user=os.environ.get("RUNNER_READ_USER", "diag"),
+        write_user=os.environ.get("RUNNER_WRITE_USER", "ansible"),
     )

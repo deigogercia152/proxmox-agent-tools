@@ -144,7 +144,9 @@ class SafetyHooks:
         dest.mkdir(parents=True, exist_ok=True)
         saved = []
         for path in HOST_BACKUP_FILES:
-            code, out, _ = self._transport.run(inv.address_of(target), ib_diag.encode("read_file", {"path": path}))
+            code, out, _ = self._transport.run(
+                inv.address_of(target), ib_diag.encode("read_file", {"path": path}), inv.ssh_target(target).read_user
+            )
             if code == 0:
                 (dest / path.strip("/").replace("/", "__")).write_text(out, encoding="utf-8")
                 saved.append(path)

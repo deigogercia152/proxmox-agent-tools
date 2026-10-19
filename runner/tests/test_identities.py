@@ -1,0 +1,75 @@
+"""Per-target SSH users: targets can move to the single `agent` user one at a time."""
+
+import json
+
+import pytest
+
+from app.catalog.service import CatalogService
+from app.catalog.transport import SshTransport
+from app.inventory.targets import Inventory, InventoryError, parse_inventory
+from app.plans.bundle import render_inventory
+
+INVENTORY = {
+    "all": {
+        "children": {
+            "proxmox": {"hosts": {"pve": {"ansible_host": "10.0.0.2", "ib_kind": "host"}}},
+            "vms": {
+                "vars": {"ib_kind": "vm"},
+                "hosts": {
+                    "media": {"ansible_host": "10.0.0.20", "ib_vmid": 110},
+                    "vault": {"ansible_host": "10.0.0.21", "ib_vmid": 1000, "ib_read_user": "agent", "ib_write_user": "agent"},
+                },
+            },
+            "lxcs": {"vars": {"ib_kind": "lxc", "ib_via": "pve"}, "hosts": {"dns": {"ib_vmid": 101}}},
+        }
+    }
+}
+
+
+class FakeTransport:
+    def __init__(self):
+        self.calls = []
+
+    def run(self, address, command, user=None):
+        self.calls.append((address, command, user))
+        return 0, "ok", ""
+
+
+def inventory():
+    return Inventory(parse_inventory(INVENTORY))
+
+
+def test_targets_carry_their_ssh_users_only_when_the_inventory_sets_them():
+    inv = inventory()
+    assert (inv.get("vault").read_user, inv.get("vault").write_user) == ("agent", "agent")
+    assert (inv.get("media").read_user, inv.get("media").write_user) == (None, None)
+
+
+@pytest.mark.parametrize("user", ["root;id", "-oProxyCommand=x", "Agent", "a b", ""])
+def test_ssh_users_must_be_plain_unix_names(user):
+    data = json.loads(json.dumps(INVENTORY))
+    data["all"]["children"]["vms"]["hosts"]["media"]["ib_read_user"] = user
+    with pytest.raises(InventoryError):
+        parse_inventory(data)
+
+
+def test_reads_use_the_target_user_and_lxcs_use_their_host_user():
+    transport = FakeTransport()
+    catalog = CatalogService(inventory, transport)
+    catalog.run("vault", "memory", {})
+    catalog.run("media", "memory", {})
+    catalog.run("dns", "memory", {})
+    assert [(a, u) for a, _, u in transport.calls] == [("10.0.0.21", "agent"), ("10.0.0.20", None), ("10.0.0.2", None)]
+
+
+def test_ssh_transport_logs_in_as_the_given_user_or_its_default(tmp_path):
+    transport = SshTransport(tmp_path / "key", tmp_path / "known_hosts", user="diag")
+    assert transport.argv("10.0.0.21", "memory", "agent")[-4:] == ["agent", "--", "10.0.0.21", "memory"]
+    assert transport.argv("10.0.0.20", "memory")[-4:] == ["diag", "--", "10.0.0.20", "memory"]
+
+
+def test_plan_inventory_uses_the_target_write_user_or_the_default(tmp_path):
+    inv = inventory()
+    hosts = json.loads(render_inventory([inv.get("vault"), inv.get("media")], inv, tmp_path, write_user="ansible"))["all"]["hosts"]
+    assert hosts["vault"]["ansible_user"] == "agent"
+    assert hosts["media"]["ansible_user"] == "ansible"

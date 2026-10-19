@@ -41,7 +41,7 @@ class CatalogService:
             raise ib_diag.CatalogError(f"{op} only runs on a Proxmox host target")
         ctid = target.vmid if target.kind == "lxc" else None
         command = ib_diag.encode(op, {k: str(v) for k, v in args.items()}, ctid)
-        code, out, err = self._transport.run(inv.address_of(target), command)
+        code, out, err = self._transport.run(inv.address_of(target), command, inv.ssh_target(target).read_user)
         return {
             "target": target.name,
             "operation": op,

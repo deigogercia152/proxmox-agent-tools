@@ -36,7 +36,7 @@ class FakeTransport:
         self.calls = []
         self.result = result
 
-    def run(self, address, command):
+    def run(self, address, command, user=None):
         self.calls.append((address, command))
         if isinstance(self.result, Exception):
             raise self.result

@@ -43,7 +43,7 @@ class FakeTransport:
     def __init__(self):
         self.calls = []
 
-    def run(self, address, command):
+    def run(self, address, command, user=None):
         self.calls.append((address, command))
         return 0, f"content of {command.split('=')[-1]}", ""
 

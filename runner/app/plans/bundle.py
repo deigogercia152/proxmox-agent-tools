@@ -40,29 +40,30 @@ pipelining = True
 """
 
 
-def _connection_vars(target: Target, inv: Inventory, ssh_dir: Path) -> dict[str, Any]:
+def _connection_vars(target: Target, inv: Inventory, ssh_dir: Path, write_user: str) -> dict[str, Any]:
     key = str(ssh_dir / "ansible_ssh_key")
     known = str(ssh_dir / "known_hosts")
+    user = inv.ssh_target(target).write_user or write_user
     if target.kind == "lxc":
         return {
             "ansible_connection": "community.proxmox.proxmox_pct_remote",
             "ansible_host": inv.address_of(target),
-            "ansible_user": "ansible",
+            "ansible_user": user,
             "ansible_ssh_private_key_file": key,
             "proxmox_vmid": target.vmid,
         }
     return {
         "ansible_host": target.address,
-        "ansible_user": "ansible",
+        "ansible_user": user,
         "ansible_ssh_private_key_file": key,
         "ansible_ssh_common_args": f"-F /dev/null -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "
         f"-o UserKnownHostsFile={known}",
     }
 
 
-def render_inventory(targets: list[Target], inv: Inventory, ssh_dir: Path) -> str:
+def render_inventory(targets: list[Target], inv: Inventory, ssh_dir: Path, write_user: str = "ansible") -> str:
     """Inventory with only allowed targets. JSON is valid YAML, so no YAML library is needed."""
-    hosts = {t.name: _connection_vars(t, inv, ssh_dir) for t in targets}
+    hosts = {t.name: _connection_vars(t, inv, ssh_dir, write_user) for t in targets}
     children: dict[str, dict] = {}
     for t in targets:
         for group in t.groups:
