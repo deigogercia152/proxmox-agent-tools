@@ -12,10 +12,13 @@ from .catalog import router as catalog_router
 from .catalog.service import CatalogService
 from .catalog.transport import SshTransport
 from .core.config import Settings, load_settings
+from .core.keys import KeyUnavailable, public_key
 from .core.security import bearer_key_guard
 from .docs import router as docs_router
 from .docs.grants import GrantStore
 from .docs.writer import NoteWriter
+from .enroll import router as enroll_router
+from .enroll.service import EnrollService, git_commit, guest_file_reader
 from .inventory.targets import Inventory
 from .plans import router as plans_router
 from .plans.ansible_cli import AnsibleCli
@@ -34,6 +37,47 @@ def load_inventory(settings: Settings) -> Inventory:
     )
 
 
+def enrolled_known_hosts(settings: Settings) -> tuple:
+    """Host keys written by enroll_guest, trusted next to the bootstrap's secrets/known_hosts."""
+    return (settings.iac_dir / "known_hosts",)
+
+
+def write_public_key(settings: Settings) -> str:
+    """The runner write key, or "" when it is missing (cloning then refuses; LXCs are created without it)."""
+    try:
+        return public_key(settings.ssh_dir / "ansible_ssh_key")
+    except (FileNotFoundError, KeyUnavailable):
+        return ""
+
+
+def read_transport(settings: Settings) -> SshTransport:
+    return SshTransport(
+        settings.ssh_dir / "diag_ssh_key",
+        settings.ssh_dir / "known_hosts",
+        user=settings.read_user,
+        extra_known_hosts=enrolled_known_hosts(settings),
+    )
+
+
+def build_enroll(settings: Settings, actions: ActionService, api) -> EnrollService:
+    def main_inventory() -> dict:
+        import yaml  # shipped with ansible-core
+
+        return yaml.safe_load(settings.inventory_file.read_text(encoding="utf-8"))
+
+    return EnrollService(
+        inventory=lambda: load_inventory(settings),
+        main_inventory=main_inventory,
+        iac_dir=settings.iac_dir,
+        guests=actions.guests,
+        read_guest_file=guest_file_reader(api),
+        transport=read_transport(settings),
+        protected_vmids=settings.policy.protected_vmids,
+        protected_addresses=settings.management_addresses,
+        commit=git_commit(settings.iac_dir),
+    )
+
+
 def build_plans(settings: Settings, writer: NoteWriter, catalog: CatalogService | None) -> PlanService:
     snapshots = None
     if settings.pve_host:
@@ -41,9 +85,10 @@ def build_plans(settings: Settings, writer: NoteWriter, catalog: CatalogService 
     hooks = SafetyHooks(
         inventory=lambda: load_inventory(settings),
         snapshots=snapshots,
-        transport=SshTransport(settings.ssh_dir / "diag_ssh_key", settings.ssh_dir / "known_hosts", user=settings.read_user),
+        transport=read_transport(settings),
         catalog_run=catalog.run if catalog else None,
         data_dir=settings.data_dir,
+        snapshot_keep=settings.policy.snapshot_keep,
     )
     return PlanService(
         data_dir=settings.data_dir,
@@ -59,6 +104,7 @@ def build_plans(settings: Settings, writer: NoteWriter, catalog: CatalogService 
         protected_addresses=settings.management_addresses,
         allow_pct_remote=settings.allow_pct_remote,
         write_user=settings.write_user,
+        known_hosts=enrolled_known_hosts(settings),
         recorder=git_recorder(settings.iac_dir),
         hooks=hooks,
     )
@@ -70,13 +116,19 @@ def create_app(
     actions: ActionService | None = None,
     catalog: CatalogService | None = None,
     plans: PlanService | None = None,
+    enroll: EnrollService | None = None,
 ) -> FastAPI:
     settings = settings or load_settings()
     if actions is None and settings.pve_host:
-        actions = ActionService(settings.policy, ProxmoxApiWriter(settings))
+        proxmox = ProxmoxApiWriter(settings)
+        # The runner write key goes into cloned VMs (cloud-init) and new LXCs, so they can be enrolled.
+        actions = ActionService(
+            settings.policy, proxmox, ssh_public_key=lambda: write_public_key(settings)
+        )
+        if enroll is None and settings.read_key:
+            enroll = build_enroll(settings, actions, proxmox.api)
     if catalog is None and settings.read_key:
-        transport = SshTransport(settings.ssh_dir / "diag_ssh_key", settings.ssh_dir / "known_hosts", user=settings.read_user)
-        catalog = CatalogService(lambda: load_inventory(settings), transport)
+        catalog = CatalogService(lambda: load_inventory(settings), read_transport(settings))
 
     app = FastAPI(
         title="Infra-Brain Runner",
@@ -94,6 +146,7 @@ def create_app(
     )
     app.include_router(proxmox_router.build_router(actions), dependencies=write)
     app.include_router(plans_router.build_router(plans), dependencies=write)
+    app.include_router(enroll_router.build_router(enroll), dependencies=write)
     if settings.read_key:
         read = [Depends(bearer_key_guard(settings.read_key))]
         app.include_router(catalog_router.build_router(catalog), dependencies=read)

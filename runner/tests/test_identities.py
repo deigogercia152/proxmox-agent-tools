@@ -120,3 +120,19 @@ def test_ssh_trusts_the_bootstrap_and_the_enrolled_known_hosts(tmp_path):
     argv = transport.argv("10.0.0.21", "memory")
     assert f"UserKnownHostsFile={tmp_path / 'known_hosts'} {tmp_path / 'iac_known'}" in argv
     assert f"UserKnownHostsFile={tmp_path / 'known_hosts'}" in SshTransport(tmp_path / "key", tmp_path / "known_hosts").argv("a", "b")
+
+
+def test_plans_reach_ssh_lxcs_directly_and_pct_lxcs_through_the_host(tmp_path):
+    inv = Inventory(parse_inventory(SSH_LXC))
+    hosts = json.loads(render_inventory([inv.get("proxy"), inv.get("dns")], inv, tmp_path, write_user="ansible"))["all"]["hosts"]
+    assert hosts["proxy"]["ansible_host"] == "10.0.0.30" and hosts["proxy"]["ansible_user"] == "root"
+    assert "ansible_connection" not in hosts["proxy"]
+    assert hosts["dns"]["ansible_connection"] == "community.proxmox.proxmox_pct_remote"
+
+
+def test_plans_trust_the_enrolled_known_hosts_too(tmp_path):
+    inv = inventory()
+    extra = (tmp_path / "iac" / "known_hosts",)
+    hosts = json.loads(render_inventory([inv.get("vault")], inv, tmp_path, write_user="ansible", known_hosts=extra))
+    args = hosts["all"]["hosts"]["vault"]["ansible_ssh_common_args"]
+    assert f"UserKnownHostsFile='{tmp_path / 'known_hosts'} {extra[0]}'" in args

@@ -52,11 +52,15 @@ pipelining = True
 """
 
 
-def _connection_vars(target: Target, inv: Inventory, ssh_dir: Path, write_user: str) -> dict[str, Any]:
+def _connection_vars(
+    target: Target, inv: Inventory, ssh_dir: Path, write_user: str, known_hosts: tuple[Path, ...] = ()
+) -> dict[str, Any]:
     key = str(ssh_dir / "ansible_ssh_key")
-    known = str(ssh_dir / "known_hosts")
+    files = [str(ssh_dir / "known_hosts"), *(str(p) for p in known_hosts)]
+    # Several files go in one quoted value: Ansible splits ssh_common_args like a shell would.
+    known = files[0] if len(files) == 1 else "'" + " ".join(files) + "'"
     user = inv.ssh_target(target).write_user or write_user
-    if target.kind == "lxc":
+    if target.connection == "pct":
         return {
             "ansible_connection": "community.proxmox.proxmox_pct_remote",
             "ansible_host": inv.address_of(target),
@@ -94,6 +98,7 @@ def render_inventory(
     ssh_dir: Path,
     write_user: str = "ansible",
     extra_vars: dict[str, Any] | None = None,
+    known_hosts: tuple[Path, ...] = (),
 ) -> str:
     """Inventory with only allowed targets. JSON is valid YAML, so no YAML library is needed.
 
@@ -101,7 +106,7 @@ def render_inventory(
     """
     hosts = {}
     for t in targets:
-        host = _connection_vars(t, inv, ssh_dir, write_user)
+        host = _connection_vars(t, inv, ssh_dir, write_user, known_hosts)
         if extra_vars is not None:
             host.update(extra_vars, ib_kind=t.kind)
             if t.vmid is not None:

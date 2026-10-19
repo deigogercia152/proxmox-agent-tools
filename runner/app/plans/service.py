@@ -102,6 +102,7 @@ class PlanService:
         protected_addresses: tuple[str, ...] = (),
         allow_pct_remote: bool = False,
         write_user: str = "ansible",
+        known_hosts: tuple[Path, ...] = (),
         hooks: Hooks | None = None,
         recorder: Callable[[str, Path, dict], str | None] | None = None,
         parse_yaml: Callable[[str], Any] = _yaml,
@@ -124,6 +125,7 @@ class PlanService:
         self._protected_addresses = protected_addresses
         self._allow_pct = allow_pct_remote
         self._write_user = write_user
+        self._known_hosts = known_hosts  # iac/known_hosts, written by enrollment
         self._hooks = hooks or NoHooks()
         self._record = recorder
         self._parse = parse_yaml
@@ -166,7 +168,8 @@ class PlanService:
     # --- propose --------------------------------------------------------------------
 
     def _allowed(self, inv: Inventory) -> list[Target]:
-        return [t for t in inv.all() if not inv.is_protected(t) and (t.kind != "lxc" or self._allow_pct)]
+        # LXCs with their own SSH are ordinary SSH targets; only the pct_remote path waits for the CVE fix.
+        return [t for t in inv.all() if not inv.is_protected(t) and (t.connection != "pct" or self._allow_pct)]
 
     @staticmethod
     def _resolve(patterns: set[str], targets: list[Target]) -> list[Target]:
@@ -183,10 +186,11 @@ class PlanService:
             {t.name for t in allowed}, groups, self._protected_vmids, self._protected_addresses
         ).check(plays, plan.files)
         if not checked.ok:
-            disabled = {t.name for t in inv.all() if t.kind == "lxc" and not inv.is_protected(t)} - {t.name for t in allowed}
+            disabled = {t.name for t in inv.all() if t.connection == "pct" and not inv.is_protected(t)} - {t.name for t in allowed}
             raise PlanRejected(
                 [
-                    f"{e} LXC targets are disabled until ALLOW_PCT_REMOTE=true (CVE-2026-16658)."
+                    f"{e} LXC targets reached through the host are disabled until ALLOW_PCT_REMOTE=true "
+                    "(CVE-2026-16658); enroll the container over its own SSH (enroll_guest with an address) instead."
                     if any(f"'{name}'" in e for name in disabled)
                     else e
                     for e in checked.errors
@@ -236,7 +240,7 @@ class PlanService:
                 playbook=plan.playbook,
                 files=plan.files,
                 roles_dir=self._roles,
-                inventory_text=bundle.render_inventory(targets, inv, self._ssh, self._write_user, extra),
+                inventory_text=bundle.render_inventory(targets, inv, self._ssh, self._write_user, extra, self._known_hosts),
                 secrets_text=secrets_text,
                 meta=meta,
                 managed_roles_dir=self._managed,
