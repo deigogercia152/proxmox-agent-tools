@@ -121,6 +121,15 @@ def build_router(diagnostics: Diagnostics | None) -> APIRouter:
     def os_info(target: str = _TARGET):
         return call(target, "os_info")
 
+    @router.get("/apt_status", operation_id="apt_status", summary="Upgradable and held packages, APT sources")
+    def apt_status(target: str = _TARGET):
+        """
+        Packages with an upgrade available, held packages and the APT sources of a target, as of its last
+        apt update. Read it before planning upgrades: held packages and third-party sources (Docker, Tailscale)
+        need their own steps in a release upgrade.
+        """
+        return call(target, "apt_status")
+
     @router.get("/network", operation_id="network", summary="Addresses, routes and DNS resolvers")
     def network(target: str = _TARGET):
         """Interface addresses, the routing table (default gateway) and /etc/resolv.conf of a target."""

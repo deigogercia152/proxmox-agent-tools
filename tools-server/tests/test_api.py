@@ -211,10 +211,12 @@ def test_diagnostics_forward_typed_operations_to_the_runner(tmp_path):
         ("media", "http_check", {"port": 8080, "path": "/", "host": "10.90.0.40"}),
     ]
     fake.calls.clear()
+    client.get("/tools/apt_status", params={"target": "media"}, headers=AUTH)
     client.get("/tools/network", params={"target": "media"}, headers=AUTH)
     client.get("/tools/dns_lookup", params={"target": "media", "name": "deb.debian.org"}, headers=AUTH)
     client.get("/tools/egress_check", params={"target": "media", "host": "ghcr.io"}, headers=AUTH)
     assert fake.calls == [
+        ("media", "apt_status", {}),
         ("media", "network", {}),
         ("media", "dns_lookup", {"name": "deb.debian.org"}),
         ("media", "egress_check", {"host": "ghcr.io"}),

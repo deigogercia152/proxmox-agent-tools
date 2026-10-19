@@ -86,6 +86,17 @@ class ProxmoxSnapshots:
         node, endpoint = self._endpoint(vmid)
         self._wait(node, endpoint.snapshot(name).rollback.post())
 
+    def prune(self, vmid: int, keep: int) -> list[str]:
+        """Delete the runner's own snapshots (ib-*) beyond the newest `keep`. Others are never touched."""
+        node, endpoint = self._endpoint(vmid)
+        ours = [s for s in endpoint.snapshot.get() if str(s.get("name", "")).startswith("ib-")]
+        ours.sort(key=lambda s: int(s.get("snaptime", 0)), reverse=True)
+        deleted = []
+        for snap in ours[keep:]:
+            self._wait(node, endpoint.snapshot(snap["name"]).delete())
+            deleted.append(snap["name"])
+        return deleted
+
 
 class SafetyHooks:
     def __init__(
@@ -96,12 +107,15 @@ class SafetyHooks:
         transport: Transport | None,
         catalog_run: Callable[[str, str, dict], dict] | None,
         data_dir: Path,
+        snapshot_keep: int = 0,
     ):
         self._inventory = inventory
         self._snapshots = snapshots
         self._transport = transport
         self._catalog_run = catalog_run
         self._dir = data_dir / "plans"
+        # Runner snapshots kept per guest after a new one; 0 keeps them all.
+        self._keep = snapshot_keep
 
     # --- before apply -----------------------------------------------------------------
 
@@ -133,7 +147,13 @@ class SafetyHooks:
                     self._snapshots.create(t.vmid, snapshot_name(plan_id), f"infra-brain plan {plan_id}")  # type: ignore[union-attr,arg-type]
                 except Exception as exc:
                     raise SnapshotFailed(f"Snapshot of {t.name} failed, nothing was applied: {exc}") from exc
-                taken.append({"target": t.name, "vmid": t.vmid, "snapshot": snapshot_name(plan_id)})
+                entry = {"target": t.name, "vmid": t.vmid, "snapshot": snapshot_name(plan_id)}
+                if self._keep > 0:
+                    try:
+                        entry["pruned"] = self._snapshots.prune(t.vmid, self._keep)  # type: ignore[union-attr,arg-type]
+                    except Exception as exc:  # retention is housekeeping: it never blocks the apply
+                        entry["prune_error"] = f"{type(exc).__name__}: {exc}"[:300]
+                taken.append(entry)
         return taken
 
     def _backup_host(self, plan_id: str, target: Target) -> dict[str, Any]:

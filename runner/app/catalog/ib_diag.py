@@ -146,6 +146,7 @@ OPS: dict[str, Op] = {
     "services": Op("Running systemd services.", {}, {}),
     "compose_projects": Op("Docker Compose projects and their config files.", {}, {}),
     "os_info": Op("OS release, kernel and uptime.", {}, {}),
+    "apt_status": Op("Upgradable and held packages, and the APT sources (as of the last apt update).", {}, {}),
     "network": Op("Interface addresses, routes and DNS resolvers.", {}, {}),
     "dns_lookup": Op("Resolve a hostname with the target's resolvers.", {"name": HOSTNAME}, {}),
     "egress_check": Op("HTTPS reachability of a package or image host from the target.", {"host": _egress_host}, {}),
@@ -287,6 +288,16 @@ def run(ctid: int | None, op: str, a: dict[str, str], exec_fn: Exec = _exec) -> 
         for argv in (("ip", "-br", "addr"), ("ip", "route"), ("cat", "/etc/resolv.conf")):
             code, out, err = sh(*argv)
             parts.append(out if code == 0 else f"[{' '.join(argv)}: {err.strip()}]")
+        return 0, "\n".join(parts), ""
+    if op == "apt_status":
+        parts = []
+        for argv in (
+            ("apt", "list", "--upgradable"),
+            ("apt-mark", "showhold"),
+            ("grep", "-rhE", "^(deb|URIs|Suites|Components)", "/etc/apt/sources.list", "/etc/apt/sources.list.d"),
+        ):
+            code, out, err = sh(*argv)
+            parts.append(out if out or code == 0 else f"[{argv[0]}: {err.strip()}]")
         return 0, "\n".join(parts), ""
     if op == "dns_lookup":
         return sh("getent", "ahostsv4", a["name"])

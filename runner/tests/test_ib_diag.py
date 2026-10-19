@@ -204,3 +204,10 @@ def test_http_check_accepts_the_local_side_of_point_to_point_links():
     fake = FakeExec({"addr": (0, "3: wg0    inet 10.8.0.1 peer 10.8.0.2/32 scope global wg0\n", "")})
     assert run(None, "http_check", {"port": "80", "path": "/", "host": "10.8.0.1"}, fake)[0] == 0
     assert run(None, "http_check", {"port": "80", "path": "/", "host": "10.8.0.2"}, fake)[0] == 1
+
+
+def test_apt_status_reports_upgradable_held_and_sources():
+    fake = FakeExec()
+    code, out, _ = run(None, "apt_status", {}, fake)
+    assert code == 0 and out.count("ok") == 3
+    assert [call[:2] for call in fake.calls] == [["apt", "list"], ["apt-mark", "showhold"], ["grep", "-rhE"]]

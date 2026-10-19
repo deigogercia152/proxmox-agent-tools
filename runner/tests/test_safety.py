@@ -140,3 +140,97 @@ def test_health_checks_pass_the_host_only_when_given(tmp_path):
         [{"target": "media", "port": 8080, "host": "10.90.0.40", "path": "/alive"}, {"target": "media", "port": 80}]
     )
     assert calls == [{"port": 8080, "path": "/alive", "host": "10.90.0.40"}, {"port": 80, "path": "/"}]
+
+
+class PruningSnapshots(FakeSnapshots):
+    def __init__(self, fail_prune=False):
+        super().__init__(supported=(110,))
+        self.fail_prune, self.pruned = fail_prune, []
+
+    def prune(self, vmid, keep):
+        if self.fail_prune:
+            raise RuntimeError("locked")
+        self.pruned.append((vmid, keep))
+        return ["ib-old"]
+
+
+def test_snapshot_retention_prunes_older_runner_snapshots_after_taking_one(tmp_path):
+    snaps = PruningSnapshots()
+    h = SafetyHooks(
+        inventory=lambda: Inventory(INV), snapshots=snaps, transport=FakeTransport(), catalog_run=None,
+        data_dir=tmp_path, snapshot_keep=2,
+    )  # fmt: skip
+    taken = h.snapshot("p1", [INV["media"]])
+    assert snaps.created == [(110, "ib-p1")] and snaps.pruned == [(110, 2)]
+    assert taken == [{"target": "media", "vmid": 110, "snapshot": "ib-p1", "pruned": ["ib-old"]}]
+
+
+def test_a_failed_prune_never_blocks_the_apply(tmp_path):
+    h = SafetyHooks(
+        inventory=lambda: Inventory(INV), snapshots=PruningSnapshots(fail_prune=True), transport=FakeTransport(),
+        catalog_run=None, data_dir=tmp_path, snapshot_keep=2,
+    )  # fmt: skip
+    assert "locked" in h.snapshot("p1", [INV["media"]])[0]["prune_error"]
+
+
+def test_without_retention_nothing_is_pruned(tmp_path):
+    snaps = PruningSnapshots()
+    taken = hooks(tmp_path, snaps).snapshot("p1", [INV["media"]])
+    assert snaps.pruned == [] and taken == [{"target": "media", "vmid": 110, "snapshot": "ib-p1"}]
+
+
+class SnapshotApi(FakeApi):
+    def __init__(self):
+        self.deleted = []
+        api = self
+
+        class Snapshot:
+            def get(self):
+                return [
+                    {"name": "current"},
+                    {"name": "ib-a", "snaptime": 1},
+                    {"name": "ib-b", "snaptime": 3},
+                    {"name": "manual", "snaptime": 0},
+                    {"name": "ib-c", "snaptime": 2},
+                ]
+
+            def __call__(self, name):
+                class One:
+                    def delete(self):
+                        api.deleted.append(name)
+                        return "UPID:del"
+
+                return One()
+
+        class Guest:
+            snapshot = Snapshot()
+
+        class Tasks:
+            def __call__(self, upid):
+                class Status:
+                    def get(self):
+                        return {"status": "stopped", "exitstatus": "OK"}
+
+                class Task:
+                    status = Status()
+
+                return Task()
+
+        class Node:
+            def qemu(self, vmid):
+                return Guest()
+
+            tasks = Tasks()
+
+        self._node = Node()
+
+    def nodes(self, node):
+        return self._node
+
+
+def test_prune_deletes_only_the_oldest_runner_snapshots():
+    api = SnapshotApi()
+    assert ProxmoxSnapshots(api, protected_vmids=(105,)).prune(110, keep=2) == ["ib-a"]
+    assert api.deleted == ["ib-a"]
+    with pytest.raises(SnapshotFailed, match="protected"):
+        ProxmoxSnapshots(api, protected_vmids=(105,)).prune(105, keep=2)

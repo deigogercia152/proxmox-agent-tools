@@ -39,6 +39,8 @@ class Policy:
     max_cores: int = 4
     max_memory_mb: int = 8192
     max_disk_gb: int = 64
+    # Runner snapshots (ib-*) kept per guest; older ones are deleted after each new one. 0 keeps all.
+    snapshot_keep: int = 3
 
 
 @dataclass(frozen=True)
@@ -98,6 +100,7 @@ def load_settings() -> Settings:
         max_cores=_int("MAX_CORES", 4),
         max_memory_mb=_int("MAX_MEMORY_MB", 8192),
         max_disk_gb=_int("MAX_DISK_GB", 64),
+        snapshot_keep=_int("SNAPSHOT_KEEP", 3),
     )
     return Settings(
         api_key=api_key,
