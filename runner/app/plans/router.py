@@ -11,6 +11,8 @@ class HealthCheck(BaseModel):
     target: str = Field(..., max_length=64)
     port: int = Field(..., ge=1, le=65535)
     path: str = Field("/", max_length=256)
+    # One of the target's own addresses, for services not bound to loopback.
+    host: str | None = Field(None, max_length=15)
     expect_status: int = Field(200, ge=100, le=599)
 
 

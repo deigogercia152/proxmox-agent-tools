@@ -204,9 +204,11 @@ def test_diagnostics_forward_typed_operations_to_the_runner(tmp_path):
     client = TestClient(create_app(_settings(tmp_path), reader=FakeReader(), diagnostics=fake))
     assert client.get("/tools/logs", params={"target": "media", "unit": "nginx"}, headers=AUTH).status_code == 200
     client.get("/tools/http_check", params={"target": "media", "port": 8080}, headers=AUTH)
+    client.get("/tools/http_check", params={"target": "media", "port": 8080, "host": "10.90.0.40"}, headers=AUTH)
     assert fake.calls == [
         ("media", "logs", {"unit": "nginx", "lines": 200}),
         ("media", "http_check", {"port": 8080, "path": "/"}),
+        ("media", "http_check", {"port": 8080, "path": "/", "host": "10.90.0.40"}),
     ]
     denied = client.get("/tools/memory", params={"target": "management"}, headers=AUTH)
     assert denied.status_code == 403

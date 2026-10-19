@@ -83,13 +83,19 @@ def build_router(diagnostics: Diagnostics | None) -> APIRouter:
     def listening_ports(target: str = _TARGET):
         return call(target, "listening_ports")
 
-    @router.get("/http_check", operation_id="http_check", summary="HTTP status of a local service")
+    @router.get("/http_check", operation_id="http_check", summary="HTTP status of a service on the target")
     def http_check(
         target: str = _TARGET,
-        port: int = Query(..., ge=1, le=65535, description="Port on the target's 127.0.0.1."),
+        port: int = Query(..., ge=1, le=65535, description="Port of the service on the target."),
         path: str = Query("/", max_length=256, description="URL path, e.g. '/health'."),
+        host: str | None = Query(
+            None,
+            max_length=15,
+            description="One of the target's own IPv4 addresses, for services not bound to 127.0.0.1 "
+            "(see listening_ports). Omit for loopback. Other machines are refused.",
+        ),
     ):
-        return call(target, "http_check", port=port, path=path)
+        return call(target, "http_check", port=port, path=path, host=host)
 
     @router.get("/read_file", operation_id="read_file", summary="Read a config or log file")
     def read_file(

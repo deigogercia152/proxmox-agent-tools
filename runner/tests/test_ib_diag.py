@@ -129,3 +129,35 @@ def test_inventory_operations_for_the_doc_scan_use_fixed_commands():
     assert fake.calls[1] == ["pct", "exec", "101", "--", "docker", "compose", "ls", "--all", "--format", "json"]
     code, out, _ = run(None, "os_info", {}, FakeExec())
     assert code == 0 and out.count("ok") == 3
+
+
+def test_http_check_without_host_keeps_the_loopback_request():
+    assert encode("http_check", {"port": "80"}) == "http_check port=80 path=/"
+    fake = FakeExec()
+    run(None, "http_check", {"port": "80", "path": "/"}, fake)
+    assert fake.calls[-1][-1] == "http://127.0.0.1:80/"
+    assert not any(call[0] == "ip" for call in fake.calls)
+
+
+IP_ADDR = "1: lo    inet 127.0.0.1/8 scope host lo\n2: ens18    inet 10.90.0.40/24 brd 10.90.0.255 scope global ens18\n"
+
+
+def test_http_check_reaches_an_address_of_the_target_itself():
+    _, op, args = decode(encode("http_check", {"port": "8080", "path": "/alive", "host": "10.90.0.40"}))
+    fake = FakeExec({"addr": (0, IP_ADDR, "")})
+    run(101, op, args, fake)
+    assert fake.calls[0] == ["pct", "exec", "101", "--", "ip", "-o", "-4", "addr", "show"]
+    assert fake.calls[1][-1] == "http://10.90.0.40:8080/alive"
+
+
+def test_http_check_refuses_addresses_the_target_does_not_own():
+    fake = FakeExec({"addr": (0, IP_ADDR, "")})
+    code, _, err = run(None, "http_check", {"port": "80", "path": "/", "host": "192.168.1.1"}, fake)
+    assert code == 1 and "not an address of this target" in err
+    assert not any(call[0] == "curl" for call in fake.calls)
+
+
+@pytest.mark.parametrize("host", ["example.com", "10.0.0.300", "10.0.0.1;id", "::1", "10.0.0.1:80"])
+def test_http_check_host_must_be_an_ipv4_literal(host):
+    with pytest.raises(CatalogError):
+        encode("http_check", {"port": "80", "host": host})

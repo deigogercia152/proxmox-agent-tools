@@ -340,7 +340,7 @@ class Tools:
         :param doc_content: Full content of that note.
         :param phase: Required when a play targets the Proxmox host: 'n/m', e.g. '1/3'.
         :param revises: Id of the plan this one replaces, if any.
-        :param health_checks_json: JSON list of {"target", "port", "path", "expect_status"} checked after apply.
+        :param health_checks_json: JSON list of {"target", "port", "path", "expect_status", "host"} checked after apply; "host" is one of the target's own IPv4 addresses when the service is not on 127.0.0.1.
         """
         try:
             files = json.loads(files_json or "{}")

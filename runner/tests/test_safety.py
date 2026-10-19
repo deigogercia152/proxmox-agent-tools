@@ -127,3 +127,16 @@ def test_protected_guests_are_never_snapshotted_or_rolled_back():
         snaps.create(105, "ib-x", "d")
     with pytest.raises(SnapshotFailed, match="protected"):
         snaps.rollback(105, "ib-x")
+
+
+def test_health_checks_pass_the_host_only_when_given(tmp_path):
+    calls = []
+
+    def catalog_run(target, op, args):
+        calls.append(args)
+        return {"stdout": "HTTP/1.1 200 OK\r\n", "stderr": ""}
+
+    hooks(tmp_path, catalog_run=catalog_run).health(
+        [{"target": "media", "port": 8080, "host": "10.90.0.40", "path": "/alive"}, {"target": "media", "port": 80}]
+    )
+    assert calls == [{"port": 8080, "path": "/alive", "host": "10.90.0.40"}, {"port": 80, "path": "/"}]

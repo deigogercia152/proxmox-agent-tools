@@ -70,6 +70,7 @@ PORT = _int_range(1, 65535, "port")
 URL_PATH = _pattern(r"/[A-Za-z0-9._~/?=&%+-]{0,255}", "URL path")
 DEVICE = _pattern(r"/dev/(sd[a-z]{1,2}|nvme[0-9]{1,2}n[0-9]{1,2}|hd[a-z])", "disk device")
 CTID = _int_range(100, 999_999_999, "container id")
+IPV4 = _pattern(r"((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)", "IPv4 address")
 _FILE_PATH = re.compile(r"/[A-Za-z0-9._@+/-]{1,255}")
 
 # read_file: only these trees, and never anything that looks like a credential.
@@ -106,6 +107,8 @@ class Op:
     description: str
     params: dict[str, Callable[[str], str]]
     defaults: dict[str, str]
+    # Left out of the request when not given, so targets with an older ib-diag still accept it.
+    optional: frozenset[str] = frozenset()
 
 
 OPS: dict[str, Op] = {
@@ -119,7 +122,12 @@ OPS: dict[str, Op] = {
     "zpool_status": Op("ZFS pool health (Proxmox host).", {}, {}),
     "smart": Op("SMART health of a disk (Proxmox host).", {"device": DEVICE}, {}),
     "listening_ports": Op("TCP/UDP listening sockets and their processes.", {}, {}),
-    "http_check": Op("HTTP status and headers of a local service.", {"port": PORT, "path": URL_PATH}, {"path": "/"}),
+    "http_check": Op(
+        "HTTP status and headers of a service on the target (loopback, or one of its own addresses).",
+        {"port": PORT, "path": URL_PATH, "host": IPV4},
+        {"path": "/"},
+        frozenset({"host"}),
+    ),
     "read_file": Op("A text file under the allowed trees (credentials are refused).", {"path": READ_PATH}, {}),
     "services": Op("Running systemd services.", {}, {}),
     "compose_projects": Op("Docker Compose projects and their config files.", {}, {}),
@@ -136,10 +144,10 @@ def validate(op: str, args: dict[str, str]) -> dict[str, str]:
     if unknown:
         raise CatalogError(f"Unknown parameter(s) for {op}: {', '.join(sorted(unknown))}")
     values = {**spec.defaults, **{k: str(v) for k, v in args.items()}}
-    missing = set(spec.params) - set(values)
+    missing = set(spec.params) - spec.optional - set(values)
     if missing:
         raise CatalogError(f"Missing parameter(s) for {op}: {', '.join(sorted(missing))}")
-    return {name: check(values[name]) for name, check in spec.params.items()}
+    return {name: check(values[name]) for name, check in spec.params.items() if name in values}
 
 
 def encode(op: str, args: dict[str, str], ctid: int | None = None) -> str:
@@ -237,7 +245,15 @@ def run(ctid: int | None, op: str, a: dict[str, str], exec_fn: Exec = _exec) -> 
     if op == "listening_ports":
         return sh("ss", "-tulpnH")
     if op == "http_check":
-        url = f"http://127.0.0.1:{a['port']}{a['path']}"
+        host = a.get("host", "127.0.0.1")
+        if host != "127.0.0.1":
+            # Only the target's own addresses: this is not a way to probe other machines.
+            code, out, err = sh("ip", "-o", "-4", "addr", "show")
+            if code != 0:
+                return code, "", err
+            if host not in re.findall(r"\binet (\d+\.\d+\.\d+\.\d+)/", out):
+                return 1, "", f"{host} is not an address of this target"
+        url = f"http://{host}:{a['port']}{a['path']}"
         return sh("curl", "-sS", "-o", "/dev/null", "-D", "-", "--max-time", "5", "--max-redirs", "0", url)
     if op == "services":
         return sh("systemctl", "list-units", "--type=service", "--state=running", "--no-pager", "--no-legend", "--plain")

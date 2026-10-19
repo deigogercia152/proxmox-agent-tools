@@ -174,7 +174,10 @@ class SafetyHooks:
                 entry["error"] = "Read catalog not configured"
             else:
                 try:
-                    out = self._catalog_run(check["target"], "http_check", {"port": check["port"], "path": check.get("path", "/")})
+                    args = {"port": check["port"], "path": check.get("path", "/")}
+                    if check.get("host"):
+                        args["host"] = check["host"]
+                    out = self._catalog_run(check["target"], "http_check", args)
                     match = _STATUS_LINE.search(out.get("stdout", ""))
                     entry["status"] = int(match.group(1)) if match else None
                     entry["ok"] = entry["status"] == int(check.get("expect_status", 200))

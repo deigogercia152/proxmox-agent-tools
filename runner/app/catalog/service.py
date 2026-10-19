@@ -26,6 +26,7 @@ class CatalogService:
                     "description": op.description,
                     "params": sorted(op.params),
                     "defaults": op.defaults,
+                    "optional": sorted(op.optional),
                     "host_only": name in HOST_ONLY,
                 }
                 for name, op in sorted(ib_diag.OPS.items())
