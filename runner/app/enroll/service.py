@@ -192,6 +192,10 @@ class EnrollService:
             "fingerprint": fingerprint,
             "known_hosts": f"{req.address} {key_line}" if key_line else None,
         }
+        # What the confirmation dialog shows (built by the runner, not by the model).
+        result["plan"] = {k: result[k] for k in ("target", "kind", "vmid", "groups", "fingerprint")} | {
+            "address": req.address, "users": [entry.get("ib_read_user"), entry.get("ib_write_user")]
+        }  # fmt: skip
         if req.dry_run:
             return result
         (self._dir / ENROLLED_FILE).write_text(json.dumps(new, indent=1, sort_keys=True) + "\n", encoding="utf-8")

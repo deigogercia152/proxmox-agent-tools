@@ -318,6 +318,41 @@ class Tools:
         title = f"Change options of guest {int(vmid)}?"
         return await self._confirmed_action(f"/proxmox/guests/{int(vmid)}/options", body, title, __event_call__)
 
+    async def enroll_guest(
+        self,
+        name: str,
+        vmid: int,
+        address: str = "",
+        groups: str = "",
+        read_user: str = "",
+        write_user: str = "",
+        __event_call__: EventCall = None,
+    ) -> str:
+        """
+        Make a guest of the AI pool a target of list_targets, diagnostics and plans. The user must confirm
+        the host key fingerprint in a dialog: tell them they can compare it with
+        `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the guest console. Use it right after creating
+        a guest from a template (wait until it has booted and has its address).
+        Next step: propose a plan applying the managed roles `ib_access` (ib_identity: agent) and `baseline`.
+        :param name: Target name, e.g. 'vault'.
+        :param vmid: VMID of the guest.
+        :param address: IPv4 the runner connects to. Required for a VM; for an LXC, omit it to read it
+                        through the Proxmox host instead of its own SSH.
+        :param groups: Comma-separated inventory groups, e.g. 'vms,docker'.
+        :param read_user: SSH user for diagnostics; empty for the default of a new guest (agent).
+        :param write_user: SSH user for plans; empty for the default of a new guest (agent on a VM, root on a new LXC).
+        """
+        body: dict = {"name": name, "vmid": int(vmid)}
+        if address:
+            body["address"] = address
+        if groups:
+            body["groups"] = [g.strip() for g in groups.split(",") if g.strip()]
+        if read_user:
+            body["read_user"] = read_user
+        if write_user:
+            body["write_user"] = write_user
+        return await self._confirmed_action("/enroll", body, f"Enroll {name} ({int(vmid)}) as a target?", __event_call__)
+
     async def power_guest(self, vmid: int, action: str, __event_call__: EventCall = None) -> str:
         """
         Start, shutdown, stop or reboot a VM/LXC of the AI pool. The user must confirm it in a dialog.

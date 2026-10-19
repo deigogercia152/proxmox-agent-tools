@@ -338,3 +338,14 @@ def test_power_still_does_not_pin_a_vmid_in_the_body(tools):
     tools.responses[("POST", "/proxmox/guests/1000/power")] = (200, {"plan": {"vmid": 1000}})
     run(tools.power_guest(1000, "start", __event_call__=Dialog(True)))
     assert tools.calls[-1][2] == {"action": "start", "dry_run": False}
+
+
+def test_enroll_guest_shows_the_fingerprint_and_sends_the_approved_request(tools):
+    plan = {"target": "vault", "vmid": 1000, "address": "10.0.0.21", "fingerprint": "SHA256:abc"}
+    tools.responses[("POST", "/enroll")] = (200, {"plan": plan})
+    dialog = Dialog(True)
+    run(tools.enroll_guest("vault", 1000, address="10.0.0.21", groups="vms, docker", __event_call__=dialog))
+    dry, execute = (c[2] for c in tools.calls)
+    assert dry == {"name": "vault", "vmid": 1000, "address": "10.0.0.21", "groups": ["vms", "docker"], "dry_run": True}
+    assert execute == {**dry, "dry_run": False}
+    assert "SHA256:abc" in dialog.prompts[0]["data"]["message"]
