@@ -7,6 +7,8 @@ plans. Each host declares what it is with `ib_kind`:
     vm    a QEMU VM (SSH)                 needs ansible_host, ib_vmid
     lxc   a container, reached through    needs ib_vmid, ib_via (a host target)
           the host with `pct exec`
+          ... or over its own SSH with        needs ib_vmid, ansible_host, ib_connection: ssh
+          `ib_connection: ssh`
 
 Hard rule: the management VM, its addresses and any protected VMID are never a
 target, whatever the inventory says.
@@ -47,6 +49,8 @@ class Target:
     # SSH users for this target; None means the runner default (RUNNER_READ_USER / RUNNER_WRITE_USER).
     read_user: str | None = None
     write_user: str | None = None
+    # How the runner reaches it: "ssh" to its own address, or "pct" through its Proxmox host (LXC only).
+    connection: str = "ssh"
 
     def public(self) -> dict[str, Any]:
         return {"name": self.name, "kind": self.kind, "vmid": self.vmid, "via": self.via, "groups": list(self.groups)}
@@ -86,23 +90,28 @@ def parse_inventory(data: dict[str, Any]) -> dict[str, Target]:
         if kind not in KINDS:
             continue  # hosts without ib_kind are plain Ansible hosts, not runner targets
         vmid = v.get("ib_vmid")
+        connection = str(v.get("ib_connection", "pct" if kind == "lxc" else "ssh"))
+        if connection not in ("ssh", "pct") or (connection == "pct" and kind != "lxc"):
+            raise InventoryError(f"{name}: ib_connection must be 'ssh' (or 'pct' for an LXC), got {connection!r}")
         target = Target(
             name=name,
             kind=kind,
-            address=str(v["ansible_host"]) if v.get("ansible_host") and kind != "lxc" else None,
+            # An LXC reached with pct exec has no address of its own: ansible_host there is its host's.
+            address=str(v["ansible_host"]) if v.get("ansible_host") and connection == "ssh" else None,
             vmid=int(vmid) if vmid is not None else None,
             via=v.get("ib_via"),
             groups=tuple(sorted(entry["groups"])),
             read_user=_user(name, v, "ib_read_user"),
             write_user=_user(name, v, "ib_write_user"),
+            connection=connection,
         )
-        if kind in ("host", "vm") and not target.address:
-            raise InventoryError(f"{name}: ib_kind={kind} needs ansible_host")
+        if connection == "ssh" and not target.address:
+            raise InventoryError(f"{name}: ib_kind={kind} needs ansible_host" + (" with ib_connection: ssh" if kind == "lxc" else ""))
         if kind in ("vm", "lxc") and target.vmid is None:
             raise InventoryError(f"{name}: ib_kind={kind} needs ib_vmid")
         targets[name] = target
     for t in targets.values():
-        if t.kind == "lxc" and (t.via not in targets or targets[t.via].kind != "host"):
+        if t.connection == "pct" and (t.via not in targets or targets[t.via].kind != "host"):
             raise InventoryError(f"{t.name}: ib_via must name a target with ib_kind=host")
     return targets
 
@@ -149,10 +158,10 @@ class Inventory:
 
     def address_of(self, target: Target) -> str:
         """SSH address used to reach a target: its own, or its Proxmox host for an LXC."""
-        if target.kind == "lxc":
+        if target.connection == "pct":
             return self.get(target.via).address  # type: ignore[arg-type,return-value]
         return target.address  # type: ignore[return-value]
 
     def ssh_target(self, target: Target) -> Target:
         """The target whose SSH account is used: the Proxmox host for an LXC, the target itself otherwise."""
-        return self.get(target.via) if target.kind == "lxc" else target  # type: ignore[arg-type]
+        return self.get(target.via) if target.connection == "pct" else target  # type: ignore[arg-type]

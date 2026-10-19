@@ -73,3 +73,43 @@ def test_plan_inventory_uses_the_target_write_user_or_the_default(tmp_path):
     hosts = json.loads(render_inventory([inv.get("vault"), inv.get("media")], inv, tmp_path, write_user="ansible"))["all"]["hosts"]
     assert hosts["vault"]["ansible_user"] == "agent"
     assert hosts["media"]["ansible_user"] == "ansible"
+
+
+SSH_LXC = {
+    "all": {
+        "children": {
+            "proxmox": {"hosts": {"pve": {"ansible_host": "10.0.0.2", "ib_kind": "host"}}},
+            "lxcs": {
+                "vars": {"ib_kind": "lxc", "ib_via": "pve", "ansible_host": "10.0.0.2"},
+                "hosts": {
+                    "dns": {"ib_vmid": 101},
+                    "proxy": {"ib_vmid": 1002, "ib_connection": "ssh", "ansible_host": "10.0.0.30", "ib_write_user": "root"},
+                },
+            },
+        }
+    }
+}
+
+
+def test_lxcs_are_reached_through_the_host_unless_they_use_ssh():
+    inv = Inventory(parse_inventory(SSH_LXC))
+    dns, proxy = inv.get("dns"), inv.get("proxy")
+    assert (dns.connection, dns.address, inv.address_of(dns), inv.ssh_target(dns).name) == ("pct", None, "10.0.0.2", "pve")
+    assert (proxy.connection, proxy.address, inv.address_of(proxy), inv.ssh_target(proxy).name) == ("ssh", "10.0.0.30", "10.0.0.30", "proxy")
+
+
+def test_ssh_lxc_reads_run_on_the_container_without_pct_exec():
+    transport = FakeTransport()
+    catalog = CatalogService(lambda: Inventory(parse_inventory(SSH_LXC)), transport)
+    catalog.run("proxy", "memory", {})
+    catalog.run("dns", "memory", {})
+    assert [(a, c) for a, c, _ in transport.calls] == [("10.0.0.30", "memory"), ("10.0.0.2", "lxc 101 memory")]
+
+
+@pytest.mark.parametrize("vars_", [{"ib_connection": "ssh"}, {"ib_connection": "telnet", "ansible_host": "10.0.0.31"}])
+def test_ssh_lxcs_need_an_address_and_a_known_connection(vars_):
+    data = json.loads(json.dumps(SSH_LXC))
+    data["all"]["children"]["lxcs"]["vars"].pop("ansible_host")
+    data["all"]["children"]["lxcs"]["hosts"]["proxy"] = {"ib_vmid": 1002, **vars_}
+    with pytest.raises(InventoryError):
+        parse_inventory(data)
