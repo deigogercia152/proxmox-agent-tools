@@ -329,8 +329,10 @@ class Tools:
         for the change in the same plan. Never put secret values in the plan: reference
         {{ secret_<name> }} (the runner generates and encrypts it) on tasks with no_log: true and diff: false.
         Not allowed: lookups, local_action, delegate_to the runner, connection/ansible_* variables,
-        check_mode: false, absolute src paths. If the user rejects it, ask what to change and propose a new
-        version with revises=<previous id>.
+        check_mode: false, absolute src paths. The rehearsal changes nothing, so a task that needs an earlier
+        one (start a service whose package an earlier task installs) fails in it: guard only those tasks with
+        `when: not ansible_check_mode`; the report lists them as skipped. If the user rejects it, ask what to
+        change and propose a new version with revises=<previous id>.
         :param title: Short title, e.g. 'Deploy Vaultwarden on media'.
         :param playbook: The playbook YAML (a list of plays). hosts must be targets from list_targets.
         :param files_json: JSON object {"files/<name>": "<content>"} with templates/files the playbook uses.

@@ -57,6 +57,8 @@ _TASK_KEYWORDS = {
 }  # fmt: skip
 # Tasks whose effect check mode cannot predict: flagged in the dialog.
 FLAGGED_MODULES = {"shell", "command", "raw", "script", "expect"}
+# Tasks guarded by `when: not ansible_check_mode` never run in the rehearsal: flagged with this suffix.
+SKIPPED_IN_CHECK = "skipped during the rehearsal (when: ansible_check_mode)"
 SECRET_REF = re.compile(r"\bsecret_[a-z0-9_]+\b")
 BUNDLE_FILE_DIRS = ("files/", "templates/")
 
@@ -203,6 +205,10 @@ class PlanFilter:
         if not modules and not any(s in task for s in ("block", "rescue", "always")):
             result.errors.append(f"{where}: no module found.")
         label = task.get("name") or where
+        conditions = task.get("when")
+        if any("ansible_check_mode" in str(c) for c in (conditions if isinstance(conditions, list) else [conditions])):
+            # Legitimate for steps that need an earlier install, but the dialog shows nothing for them.
+            result.flagged.append(f"{label}: {SKIPPED_IN_CHECK}")
         for module in modules:
             short = short_module(str(module))
             result.modules.add(short)

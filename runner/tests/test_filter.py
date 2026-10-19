@@ -28,6 +28,22 @@ def test_accepts_a_normal_service_plan_and_flags_unpredictable_tasks():
     assert result.hosts == {"media"}
 
 
+def test_flags_tasks_skipped_during_the_rehearsal():
+    result = F.check(
+        play(
+            {"name": "install", "ansible.builtin.apt": {"name": "docker.io"}},
+            {"name": "start", "ansible.builtin.service": {"name": "docker", "state": "started"}, "when": "not ansible_check_mode"},
+            {"name": "group", "when": ["x is defined", "not ansible_check_mode"], "block": [{"debug": {"msg": 1}}]},
+            {"name": "plain", "ansible.builtin.debug": {"msg": 1}, "when": "x is defined"},
+        )
+    )
+    assert result.ok, result.errors
+    assert result.flagged == [
+        "start: skipped during the rehearsal (when: ansible_check_mode)",
+        "group: skipped during the rehearsal (when: ansible_check_mode)",
+    ]
+
+
 @pytest.mark.parametrize(
     ("plays", "needle"),
     [

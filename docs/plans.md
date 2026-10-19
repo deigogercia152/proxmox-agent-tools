@@ -47,6 +47,22 @@ approve ─▶ hash + bytes on disk verified ─▶ snapshots ─▶ apply (stop
 
 Everything else is allowed, and you review it in the dialog.
 
+## Steps the rehearsal cannot run
+
+In `--check`, Ansible reports what each task would change, but it changes nothing. A task that needs the result of an earlier one therefore fails in the rehearsal and would work on apply. For example: install `docker.io`, then start the `docker` service. The service does not exist yet, because the install did not happen.
+
+Guard such tasks with `when: not ansible_check_mode`, never with `check_mode: false`, which the filter refuses:
+
+```yaml
+- name: Install Docker
+  ansible.builtin.apt: {name: [docker.io, docker-compose], state: present}
+- name: Start Docker
+  ansible.builtin.service: {name: docker, state: started, enabled: true}
+  when: not ansible_check_mode
+```
+
+A guarded task runs only on apply, so the rehearsal shows nothing about it. The report and the dialog list every such task under **Skipped during the rehearsal**, so you know which steps you approve without having seen them. Keep the guard to the tasks that need it, and add a `health_checks` entry for what they start.
+
 ## Secrets
 
 Playbooks reference secrets by name, as `{{ secret_vaultwarden_admin_token }}`:

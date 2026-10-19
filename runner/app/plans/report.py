@@ -11,7 +11,7 @@ import json
 from typing import Any
 
 from ..catalog.redact import redact
-from .filter import FLAGGED_MODULES, short_module
+from .filter import FLAGGED_MODULES, SKIPPED_IN_CHECK, short_module
 
 MAX_DIFF_LINES = 120
 MAX_DIALOG_CHARS = 6000
@@ -115,6 +115,10 @@ def _header(plan: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _skipped(plan: dict[str, Any]) -> list[str]:
+    return [f for f in plan.get("flagged") or [] if f.endswith(SKIPPED_IN_CHECK)]
+
+
 def _changes(plan: dict[str, Any]) -> list[dict[str, Any]]:
     return [t for t in plan["check"]["tasks"] if t["status"] in ("changed", "failed", "unreachable")]
 
@@ -123,7 +127,12 @@ def confirm(plan: dict[str, Any]) -> str:
     """Short text for the Open WebUI confirmation, which cannot scroll: the full report is shown in the chat."""
     flagged = [t for t in plan["check"]["tasks"] if t.get("unpredictable")]
     lines = _header(plan)
-    lines.append(f"Changes: {len(_changes(plan))}" + (f" · not predictable in check mode: {len(flagged)}" if flagged else ""))
+    skipped = _skipped(plan)
+    lines.append(
+        f"Changes: {len(_changes(plan))}"
+        + (f" · not predictable in check mode: {len(flagged)}" if flagged else "")
+        + (f" · skipped in rehearsal: {len(skipped)}" if skipped else "")
+    )
     lines += [f"- ⚠️ {t['host']}: {t['task']} ({t['module']})" for t in flagged[:3]]
     if len(flagged) > 3:
         lines.append(f"- ... and {len(flagged) - 3} more")
@@ -139,6 +148,10 @@ def dialog(plan: dict[str, Any]) -> str:
     if flagged:
         lines.append("\n⚠️ **Not predictable in check mode** (shell/command run only on apply):")
         lines += [f"- {t['host']}: {t['task']} ({t['module']})" for t in flagged]
+    skipped = _skipped(plan)
+    if skipped:
+        lines.append("\n⚠️ **Skipped during the rehearsal** (they run only on apply; their effect is not shown):")
+        lines += [f"- {s}" for s in skipped]
     changes = _changes(plan)
     lines.append(f"\n**Changes ({len(changes)})**")
     for t in changes:
