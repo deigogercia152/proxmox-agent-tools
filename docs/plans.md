@@ -19,7 +19,7 @@ approve ─▶ hash + bytes on disk verified ─▶ snapshots ─▶ apply (stop
 | Step | Guarantee |
 |------|-----------|
 | Pre-check filter | Runs before Ansible starts. It refuses anything that would run on the runner during `--check`; see the table below. |
-| Bundle | The playbook, its `files/` and `templates/`, a copy of `iac/roles`, a fixed `ansible.cfg`, encrypted secrets, and an inventory with **only** allowed targets and the runner's connection settings. Every byte is covered by the hash. |
+| Bundle | The playbook, its `files/` and `templates/`, a copy of `iac/roles` and of the [managed roles](#managed-roles), a fixed `ansible.cfg`, encrypted secrets, and an inventory with **only** allowed targets and the runner's connection settings. Every byte is covered by the hash. |
 | Report | Attached to the reply as a source, not as message text: it scrolls, and it is not sent back to the model on later turns. Shows the tier, targets, hash, changed tasks with diffs and the doc diff. Flagged separately: tasks check mode cannot predict (`shell`, `command`, `raw`, `script`), host-tier plans, and a failed rehearsal. |
 | Dialog | Open WebUI's confirmation cannot scroll, so `apply_plan` shows a short summary: title, tier, targets, hash, the same warnings and the change count. Approve only if the id and hash match the report you read. |
 | Approve | Accepted only for a `checked` plan, only with its exact hash, and only if the bundle still hashes to it. One apply runs at a time. |
@@ -90,3 +90,23 @@ Do not keep the runner's own secrets (vault password, SSH keys) in a service the
 | `iac/roles/` | Your roles. They are copied into every bundle, so a later edit never changes an approved plan. |
 | `iac/secrets/` | Encrypted secrets. |
 | `iac/plans/<date>-<id>/` | Every applied plan, committed by the runner. |
+
+## Managed roles
+
+The roles in this repo's `ansible/roles` ship with the runner (mounted read-only at `MANAGED_ROLES_DIR`, default `/app/managed-roles`) and are copied into every bundle next to `iac/roles`. A plan applies them by name:
+
+| Role | What it does |
+|------|--------------|
+| `ib_access` | The runner's access on a target. `ib_identity: agent` adds the single `agent` user, and `ib_remove_legacy: true` removes `diag` and `ansible`. See [Identities](identities.md). |
+| `baseline` | Every guest: the admin user (`baseline_admin_keys` is required), sudo, root SSH and password login off, the QEMU guest agent on VMs, unattended upgrades and the time zone. It refuses to run while the runner connects as root. |
+
+The runner adds these host vars to the bundle inventory for every target, so plans never pass keys or addresses themselves. The bundle hash covers them, like every other byte.
+
+| Var | Value |
+|-----|-------|
+| `ib_kind`, `ib_vmid` | From the inventory. `ib_vmid` is only set for VMs and LXCs. |
+| `ib_management_address` | The first address in `MANAGEMENT_ADDRESSES`. |
+| `ib_diag_pubkey`, `ib_ansible_pubkey` | The public halves of the runner's read and write keys, from `ssh-keygen -y`. A var is left out when its key file is missing. |
+| `ib_diag_source` | `{{ playbook_dir }}/managed/ib_diag.py`: the runner's own `ib-diag`, copied into the bundle. Plan files cannot be written under `managed/`. |
+
+A role name that exists in both `iac/roles` and the managed roles is refused with an error. A managed role is never overridden silently: rename your role instead.

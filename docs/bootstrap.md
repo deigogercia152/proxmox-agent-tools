@@ -84,7 +84,7 @@ The target guard still runs with `--tags`, so the management VM is still refused
 | `/etc/sudoers.d/ib-diag` | Host and VMs | `diag` may run `ib-diag` with **no arguments** as root, and nothing else. The only thing passed through is `SSH_ORIGINAL_COMMAND`. |
 | `/usr/local/sbin/ib-diag` | Host and VMs | The same file as `runner/app/catalog/ib_diag.py`. It validates the request again on the target and runs a fixed argv, never a shell. |
 | `ansible` user | Host and VMs | Full sudo, key valid only `from="<management>"`. Used only to apply plans you approved. |
-| `sshd_config.d/10-infra-brain.conf` | Host and VMs | `diag` and `ansible` cannot authenticate from any other address. |
+| `sshd_config.d/10-infra-brain.conf` | Host and VMs | `diag`, `ansible` and `agent` cannot authenticate from any other address. |
 | `secrets/known_hosts` | Locally | Host keys of every target, one line per address. The runner uses `StrictHostKeyChecking=yes`. |
 
 Some decisions to keep in mind:
@@ -92,6 +92,10 @@ Some decisions to keep in mind:
 - **LXCs get nothing.** `diag` reaches them through the host with `pct exec <ctid>`. Plans reach them with `community.proxmox.proxmox_pct_remote`. Keep `ALLOW_PCT_REMOTE=false` until the installed collection fixes CVE-2026-16658.
 - **`diag` is never in the `docker` group.** Membership of that group is equivalent to root, so the bootstrap fails if it finds `diag` in it.
 - **The management VM is refused.** Any host whose `ansible_host` equals `ib_management_address`, or whose VMID is protected, is refused before any change is made.
+
+## One agent user instead of diag and ansible
+
+Add `-e ib_identity=agent` to create a single `agent` user that holds both runner keys. The read key stays forced to `ib-diag`, and the write key gets full sudo. `diag` and `ansible` are left alone, so nothing that works today breaks. The same role runs from a plan in the chat, which is the usual path. [Identities](identities.md) explains the root, diego and agent model and how to move a target to `agent` without locking the runner out.
 
 ## Adding a machine later
 

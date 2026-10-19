@@ -9,6 +9,9 @@
 #   ansible  full sudo, used by the runner only to apply approved plans
 # Both keys only work from ib_management_address. LXCs need nothing: they are read and
 # written through the host.
+#
+# With -e ib_identity=agent it creates one user, agent, holding both keys instead (the read
+# key still forced to ib-diag) and leaves diag and ansible alone; see docs/identities.md.
 - name: Prepare SSH targets for the runner
   hosts: all:!lxcs
   gather_facts: false

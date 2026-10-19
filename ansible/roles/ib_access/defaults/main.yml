@@ -3,3 +3,8 @@ ib_secrets_dir: "{{ playbook_dir }}/../secrets"
 ib_diag_pubkey: "{{ lookup('ansible.builtin.file', ib_secrets_dir + '/diag_ssh_key.pub') }}"
 ib_ansible_pubkey: "{{ lookup('ansible.builtin.file', ib_secrets_dir + '/ansible_ssh_key.pub') }}"
 ib_diag_source: "{{ playbook_dir }}/../runner/app/catalog/ib_diag.py"
+# split: users diag (read key) and ansible (write key), as bootstrapped so far.
+# agent: one user `agent` with both keys (docs/identities.md). diag and ansible are left alone.
+ib_identity: split
+# Remove diag and ansible. Only with ib_identity=agent, and never while connected as one of them.
+ib_remove_legacy: false

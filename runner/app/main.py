@@ -53,6 +53,7 @@ def build_plans(settings: Settings, writer: NoteWriter, catalog: CatalogService 
         notes=writer,
         docs_folder=settings.vault_folders[0],
         roles_dir=settings.iac_dir / "roles",
+        managed_roles_dir=settings.managed_roles_dir,
         ssh_dir=settings.ssh_dir,
         protected_vmids=settings.policy.protected_vmids,
         protected_addresses=settings.management_addresses,

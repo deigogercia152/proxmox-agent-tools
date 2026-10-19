@@ -1,0 +1,8 @@
+# Human admin: SSH keys only, sudo. Keys come from the plan; the role refuses an empty list.
+baseline_admin_user: diego
+baseline_admin_keys: []
+# true: sudo without a password (the account has none). false: set a password by hand first.
+baseline_admin_nopasswd: true
+baseline_timezone: Etc/UTC
+# QEMU guest agent: VMs only (the runner injects ib_kind). Enable "QEMU Guest Agent" in Proxmox too.
+baseline_guest_agent: "{{ (ib_kind | default('')) == 'vm' }}"

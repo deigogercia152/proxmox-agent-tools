@@ -1,0 +1,136 @@
+- name: Check the baseline options
+  ansible.builtin.assert:
+    that:
+      - baseline_admin_keys | length > 0
+    fail_msg: >-
+      baseline_admin_keys is empty: give at least one SSH public key for {{ baseline_admin_user }},
+      otherwise nobody could log in once root SSH and passwords are off.
+
+- name: Read the SSH login user (not the become user)
+  ansible.builtin.command: id -un
+  become: false
+  register: baseline_login
+  changed_when: false
+  check_mode: false
+
+- name: Never turn root SSH off while the runner connects as root
+  ansible.builtin.assert:
+    that:
+      - (ansible_user | default('')) != 'root'
+      - baseline_login.stdout != 'root'
+    fail_msg: >-
+      {{ inventory_hostname }} is reached as root: disabling root login would lock the runner out.
+      Migrate the target to the agent user first (docs/identities.md), then apply baseline.
+
+- name: Packages (sudo, unattended upgrades, guest agent on VMs)
+  ansible.builtin.apt:
+    name: "{{ ['sudo', 'unattended-upgrades'] + (['qemu-guest-agent'] if baseline_guest_agent | bool else []) }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: QEMU guest agent running and started at boot
+  ansible.builtin.service:
+    name: qemu-guest-agent
+    enabled: true
+    state: started
+  when: baseline_guest_agent | bool
+
+- name: Unattended upgrades enabled
+  ansible.builtin.template:
+    src: 20auto-upgrades.j2
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Time zone
+  community.general.timezone:
+    name: "{{ baseline_timezone }}"
+
+- name: Admin user in the sudo group
+  ansible.builtin.user:
+    name: "{{ baseline_admin_user }}"
+    groups: [sudo]
+    append: true
+    create_home: true
+    shell: /bin/bash
+
+- name: Admin keys (exactly these)
+  ansible.posix.authorized_key:
+    user: "{{ baseline_admin_user }}"
+    key: "{{ baseline_admin_keys | join('\n') }}"
+    exclusive: true
+
+- name: Admin sudo without a password
+  ansible.builtin.template:
+    src: baseline-admin.j2
+    dest: /etc/sudoers.d/baseline-admin
+    owner: root
+    group: root
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s
+  when: baseline_admin_nopasswd | bool
+
+- name: Admin sudo asks for the password
+  ansible.builtin.file:
+    path: /etc/sudoers.d/baseline-admin
+    state: absent
+  when: not (baseline_admin_nopasswd | bool)
+
+- name: sshd - no root login, keys only
+  ansible.builtin.template:
+    src: 05-baseline.conf.j2
+    dest: /etc/ssh/sshd_config.d/05-baseline.conf
+    owner: root
+    group: root
+    mode: "0644"
+    validate: /usr/sbin/sshd -t -f %s
+  notify: Reload ssh
+
+# sshd keeps the FIRST value it reads, and Debian includes sshd_config.d/*.conf in name order
+# before its own settings: an earlier drop-in (00-root-bootstrap.conf) beats 05-baseline.conf.
+- name: Find sshd drop-ins that set the same options
+  ansible.builtin.command:
+    argv:
+      - grep
+      - -rliE
+      - --include=*.conf
+      - '^[[:space:]]*(permitrootlogin|passwordauthentication|kbdinteractiveauthentication)[[:space:]]'
+      - /etc/ssh/sshd_config.d
+  register: baseline_dropins
+  changed_when: false
+  failed_when: baseline_dropins.rc > 1
+  check_mode: false
+
+- name: No drop-in read before 05-baseline.conf may override it
+  vars:
+    baseline_earlier: "{{ baseline_dropins.stdout_lines | select('lt', '/etc/ssh/sshd_config.d/05-baseline.conf') | list }}"
+  ansible.builtin.assert:
+    that:
+      - baseline_earlier | length == 0
+    fail_msg: >-
+      {{ baseline_earlier | join(', ') }} is read before 05-baseline.conf and sets PermitRootLogin
+      or password login, so it wins. Remove it (for example the 00-root-bootstrap.conf left by
+      the bootstrap), then apply baseline again.
+
+- name: Reload sshd now
+  ansible.builtin.meta: flush_handlers
+
+- name: Read the effective sshd configuration
+  ansible.builtin.command: /usr/sbin/sshd -T
+  register: baseline_sshd
+  changed_when: false
+  check_mode: false
+
+- name: Root login and password login must really be off
+  ansible.builtin.assert:
+    that:
+      - "'permitrootlogin no' in baseline_sshd.stdout_lines"
+      - "'passwordauthentication no' in baseline_sshd.stdout_lines"
+    fail_msg: >-
+      sshd still has {{ baseline_sshd.stdout_lines | select('match', '^(permitrootlogin|passwordauthentication) ')
+      | join(', ') }}: another setting wins over 05-baseline.conf. Check sshd_config and its
+      drop-ins with "sshd -T", fix the earlier value, then apply baseline again.
+  # In the rehearsal 05-baseline.conf is not written yet; the check above covers the drop-ins.
+  when: not ansible_check_mode

@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from ..core.keys import KeyUnavailable, public_key as _public_key
 from ..docs.writer import NoteError, NoteWriter
 from ..inventory.targets import Inventory, Target
 from . import bundle, report
@@ -95,6 +96,7 @@ class PlanService:
         notes: NoteWriter,
         docs_folder: str = "documentacion",
         roles_dir: Path | None = None,
+        managed_roles_dir: Path | None = None,
         ssh_dir: Path = Path("/run/secrets"),
         protected_vmids: tuple[int, ...] = (),
         protected_addresses: tuple[str, ...] = (),
@@ -104,6 +106,7 @@ class PlanService:
         recorder: Callable[[str, Path, dict], str | None] | None = None,
         parse_yaml: Callable[[str], Any] = _yaml,
         background: bool = True,
+        public_key: Callable[[Path], str] = _public_key,
     ):
         self._dir = data_dir / "plans"
         self._dir.mkdir(parents=True, exist_ok=True)
@@ -113,6 +116,9 @@ class PlanService:
         self._notes = notes
         self._docs_folder = docs_folder
         self._roles = roles_dir
+        # ansible/roles shipped with the runner; with it, every host also gets the runner vars.
+        self._managed = managed_roles_dir
+        self._public_key = public_key
         self._ssh = ssh_dir
         self._protected_vmids = protected_vmids
         self._protected_addresses = protected_addresses
@@ -217,16 +223,26 @@ class PlanService:
             "doc": {"note": plan.doc_note, "content": plan.doc_content} if plan.doc_note else None,
             "health_checks": plan.health_checks,
         }
+        extra = None
+        if self._managed is not None:
+            try:
+                extra = bundle.runner_vars(self._protected_addresses, self._ssh, self._public_key)
+            except KeyUnavailable as exc:
+                raise PlanRejected([f"The runner could not read its own public key: {exc}"]) from exc
         staging = self._dir / f".staging-{uuid.uuid4().hex}"
-        digest = bundle.build(
-            staging / "bundle",
-            playbook=plan.playbook,
-            files=plan.files,
-            roles_dir=self._roles,
-            inventory_text=bundle.render_inventory(targets, inv, self._ssh, self._write_user),
-            secrets_text=secrets_text,
-            meta=meta,
-        )
+        try:
+            digest = bundle.build(
+                staging / "bundle",
+                playbook=plan.playbook,
+                files=plan.files,
+                roles_dir=self._roles,
+                inventory_text=bundle.render_inventory(targets, inv, self._ssh, self._write_user, extra),
+                secrets_text=secrets_text,
+                meta=meta,
+                managed_roles_dir=self._managed,
+            )
+        except bundle.BundleError as exc:
+            raise PlanRejected([str(exc)]) from exc
         plan_id = digest[:16]
         final = self._dir / plan_id
         with self._lock:

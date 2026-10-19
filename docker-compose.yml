@@ -66,6 +66,8 @@ services:
       # IaC repo (inventory, roles, applied plans) and plan bundles. Open WebUI mounts neither.
       - ./iac:/data/iac:rw
       - ./runner-data:/data/runner:rw
+      # Managed roles (ib_access, baseline), copied into every plan bundle (MANAGED_ROLES_DIR).
+      - ./ansible/roles:/app/managed-roles:ro
     # The only container with SSH keys. Files live in ./secrets (git-ignored, mode 0400).
     secrets: [diag_ssh_key, ansible_ssh_key, known_hosts, vault_password]
     # Not published and NOT registered as a tool server in Open WebUI. Reachable only on the

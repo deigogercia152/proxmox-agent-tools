@@ -1,0 +1,5 @@
+# Managed by infra-brain. agent holds the runner's two keys: the read key is forced to
+# "sudo -n ib-diag" in authorized_keys, which gets the request from SSH_ORIGINAL_COMMAND;
+# the write key applies the plans you approved.
+Defaults:agent !requiretty, env_keep += "SSH_ORIGINAL_COMMAND"
+agent ALL=(ALL:ALL) NOPASSWD: ALL

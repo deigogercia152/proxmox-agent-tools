@@ -1,0 +1,2 @@
+restrict,from="{{ ib_management_address }}",command="/usr/bin/sudo -n /usr/local/sbin/ib-diag" {{ ib_diag_pubkey }}
+from="{{ ib_management_address }}",no-agent-forwarding,no-X11-forwarding {{ ib_ansible_pubkey }}

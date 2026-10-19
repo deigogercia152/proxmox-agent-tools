@@ -1,6 +1,6 @@
 # Managed by infra-brain bootstrap. Second fence after from= in authorized_keys:
 # from anywhere but the management VM, the runner users cannot authenticate at all.
-Match User diag,ansible Address *,!{{ ib_management_address }}
+Match User diag,ansible,agent Address *,!{{ ib_management_address }}
     PubkeyAuthentication no
     PasswordAuthentication no
     KbdInteractiveAuthentication no

@@ -1,3 +1,23 @@
+- name: Check the identity options
+  ansible.builtin.assert:
+    that:
+      - ib_identity in ['split', 'agent']
+      - ib_diag_source | basename == 'ib_diag.py'
+    fail_msg: "ib_identity must be 'split' or 'agent', and ib_diag_source must point to an ib_diag.py."
+  tags: [always]
+
+- name: Refuse to remove the legacy users unless agent is set up and in use
+  ansible.builtin.assert:
+    that:
+      - ib_identity == 'agent'
+      - (ansible_user | default('')) not in ['diag', 'ansible']
+    fail_msg: >-
+      ib_remove_legacy needs ib_identity=agent and a connection that is not diag or ansible
+      (now {{ ansible_user | default('unknown') }}). Set ib_write_user: agent for this target
+      first, see docs/identities.md.
+  when: ib_remove_legacy | bool
+  tags: [always]
+
 - name: Install sudo (Proxmox VE does not ship it)
   ansible.builtin.apt:
     name: [sudo, curl, python3]
@@ -14,12 +34,14 @@
     shell: /bin/sh
     password: "!"
   loop: [diag, ansible]
+  when: ib_identity == 'split'
 
 - name: diag must not be in the docker group (docker group means root)
   ansible.builtin.command: id -nG diag
   register: diag_groups
   changed_when: false
   failed_when: "'docker' in diag_groups.stdout.split()"
+  when: ib_identity == 'split'
 
 - name: Install the ib-diag dispatcher
   ansible.builtin.copy:
@@ -36,6 +58,7 @@
     key: "{{ ib_diag_pubkey }}"
     key_options: 'restrict,from="{{ ib_management_address }}",command="/usr/bin/sudo -n /usr/local/sbin/ib-diag"'
     exclusive: true
+  when: ib_identity == 'split'
 
 - name: ansible key - management address only
   ansible.posix.authorized_key:
@@ -43,6 +66,7 @@
     key: "{{ ib_ansible_pubkey }}"
     key_options: 'from="{{ ib_management_address }}",no-agent-forwarding,no-X11-forwarding'
     exclusive: true
+  when: ib_identity == 'split'
 
 - name: sudo rules
   ansible.builtin.template:
@@ -53,6 +77,48 @@
     mode: "0440"
     validate: /usr/sbin/visudo -cf %s
   loop: [ib-diag, ib-ansible]
+  when: ib_identity == 'split'
+
+# --- ib_identity: agent. diag and ansible stay until ib_remove_legacy: the plan that adds
+# agent may itself be connected as ansible.
+
+- name: Create the agent user (no password, keys only)
+  ansible.builtin.user:
+    name: agent
+    create_home: true
+    # The read key's forced command and the write key's Ansible modules need a shell.
+    shell: /bin/sh
+    password: "!"
+  register: agent_account
+  when: ib_identity == 'agent'
+
+- name: agent .ssh directory
+  ansible.builtin.file:
+    path: "{{ agent_account.home | default('/home/agent') }}/.ssh"
+    state: directory
+    owner: agent
+    group: agent
+    mode: "0700"
+  when: ib_identity == 'agent'
+
+- name: agent keys - read key forced to ib-diag, write key, both from the management address only
+  ansible.builtin.template:
+    src: agent-authorized_keys.j2
+    dest: "{{ agent_account.home | default('/home/agent') }}/.ssh/authorized_keys"
+    owner: agent
+    group: agent
+    mode: "0600"
+  when: ib_identity == 'agent'
+
+- name: agent sudo rule
+  ansible.builtin.template:
+    src: ib-agent.j2
+    dest: /etc/sudoers.d/ib-agent
+    owner: root
+    group: root
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s
+  when: ib_identity == 'agent'
 
 - name: sshd - runner users may only log in from the management address
   ansible.builtin.template:
@@ -63,3 +129,22 @@
     mode: "0644"
     validate: /usr/sbin/sshd -t -f %s
   notify: Reload ssh
+
+# --- ib_remove_legacy: last migration step (docs/identities.md).
+
+- name: Remove the legacy diag and ansible users and their homes
+  ansible.builtin.user:
+    name: "{{ item }}"
+    state: absent
+    remove: true
+    # A lingering session (an SSH ControlPersist master) must not block the removal.
+    force: true
+  loop: [diag, ansible]
+  when: ib_remove_legacy | bool
+
+- name: Remove the legacy sudo rules
+  ansible.builtin.file:
+    path: "/etc/sudoers.d/{{ item }}"
+    state: absent
+  loop: [ib-diag, ib-ansible]
+  when: ib_remove_legacy | bool
