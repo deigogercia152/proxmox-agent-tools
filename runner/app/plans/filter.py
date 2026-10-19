@@ -59,6 +59,10 @@ _TASK_KEYWORDS = {
 FLAGGED_MODULES = {"shell", "command", "raw", "script", "expect"}
 # Tasks guarded by `when: not ansible_check_mode` never run in the rehearsal: flagged with this suffix.
 SKIPPED_IN_CHECK = "skipped during the rehearsal (when: ansible_check_mode)"
+# Vars the runner writes into the bundle inventory for the managed roles. Play, role and task vars
+# beat inventory vars, so a plan redefining one could point ib_diag_source at a runner secret.
+RUNNER_VARS = {"ib_management_address", "ib_diag_pubkey", "ib_ansible_pubkey", "ib_diag_source", "ib_kind", "ib_vmid"}
+_RUNNER_VAR_DEFINITION = re.compile(rf"(?m)^[\s-]*[\"']?({'|'.join(sorted(RUNNER_VARS))})[\"']?\s*:")
 SECRET_REF = re.compile(r"\bsecret_[a-z0-9_]+\b")
 BUNDLE_FILE_DIRS = ("files/", "templates/")
 
@@ -127,6 +131,9 @@ class PlanFilter:
                 result.errors.append(f"File {path!r}: files must live under files/ or templates/ inside the plan.")
             # Templates are rendered on the runner: same lookup rule as the playbook.
             self._scan_text(content, f"file {path}", result)
+            # A file loaded with vars_files/include_vars could redefine a runner var too.
+            for name in sorted(set(_RUNNER_VAR_DEFINITION.findall(content))):
+                result.errors.append(f"file {path}: '{name}' is set by the runner and cannot be redefined by a plan.")
         return result
 
     # --- structure -------------------------------------------------------------
@@ -172,6 +179,8 @@ class PlanFilter:
                 result.errors.append(f"{where}: '{key}' is a lookup that runs on the runner; use loop: with a list.")
             elif key in _FORBIDDEN_KEYS:
                 result.errors.append(f"{where}: '{key}' is not allowed ({_FORBIDDEN_KEYS[key]}).")
+            elif key in RUNNER_VARS:
+                result.errors.append(f"{where}: '{key}' is set by the runner and cannot be redefined by a plan.")
             elif key.startswith("ansible_"):
                 result.errors.append(f"{where}: '{key}' is not allowed; the runner sets connection variables.")
             elif key == "check_mode" and value is not True:

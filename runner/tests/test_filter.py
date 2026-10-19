@@ -28,6 +28,13 @@ def test_accepts_a_normal_service_plan_and_flags_unpredictable_tasks():
     assert result.hosts == {"media"}
 
 
+def test_plan_files_cannot_define_runner_vars_for_vars_files():
+    plan = play({"debug": {"msg": 1}}, vars_files=["files/v.yml"])
+    result = F.check(plan, {"files/v.yml": "port: 80\n  ib_diag_source: /run/secrets/ansible_ssh_key\n"})
+    assert any("ib_diag_source" in e and "set by the runner" in e for e in result.errors)
+    assert F.check(plan, {"files/v.yml": "msg: running on {{ ib_kind }}\n"}).ok
+
+
 def test_flags_tasks_skipped_during_the_rehearsal():
     result = F.check(
         play(
@@ -72,6 +79,11 @@ def test_flags_tasks_skipped_during_the_rehearsal():
         ([{"hosts": "pve", "tasks": [{"command": "qm stop 105"}]}], "VMID 105"),
         ([{"hosts": "pve", "tasks": [{"lineinfile": {"path": "/etc/pve/qemu-server/105.conf", "line": "x"}}]}], "VMID 105"),
         (play({"command": "ping -c1 192.168.1.105"}), "management address"),
+        # Runner-injected vars: a plan must not redirect them (e.g. ib_diag_source to a runner secret).
+        (play({"debug": {"msg": 1}}, vars={"ib_diag_source": "/run/secrets/ansible_ssh_key"}), "set by the runner"),
+        ([{"hosts": "media", "roles": [{"role": "ib_access", "ib_ansible_pubkey": "ssh-ed25519 X"}]}], "set by the runner"),
+        (play({"set_fact": {"ib_management_address": "10.0.0.9"}}), "set by the runner"),
+        (play({"include_role": {"name": "ib_access"}, "vars": {"ib_diag_pubkey": "x"}}), "set by the runner"),
         ({"hosts": "media"}, "list of plays"),
         # Bypasses found during verification: lookups in disguise and template injection.
         (play({"debug": {"msg": "{{ item }}"}, "with_pipe": "id"}), "with_pipe"),
