@@ -192,3 +192,15 @@ def test_egress_check_probes_https_on_an_allowlisted_host():
 def test_egress_check_refuses_hosts_outside_the_allowlist(host):
     with pytest.raises(CatalogError):
         encode("egress_check", {"host": host})
+
+
+@pytest.mark.parametrize("host", ["１.2.3.4", "1٢7.0.0.1"])
+def test_http_check_host_accepts_only_ascii_digits(host):
+    with pytest.raises(CatalogError):
+        encode("http_check", {"port": "80", "host": host})
+
+
+def test_http_check_accepts_the_local_side_of_point_to_point_links():
+    fake = FakeExec({"addr": (0, "3: wg0    inet 10.8.0.1 peer 10.8.0.2/32 scope global wg0\n", "")})
+    assert run(None, "http_check", {"port": "80", "path": "/", "host": "10.8.0.1"}, fake)[0] == 0
+    assert run(None, "http_check", {"port": "80", "path": "/", "host": "10.8.0.2"}, fake)[0] == 1

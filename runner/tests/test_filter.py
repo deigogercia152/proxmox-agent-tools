@@ -35,6 +35,7 @@ def test_flags_tasks_skipped_during_the_rehearsal():
             {"name": "start", "ansible.builtin.service": {"name": "docker", "state": "started"}, "when": "not ansible_check_mode"},
             {"name": "group", "when": ["x is defined", "not ansible_check_mode"], "block": [{"debug": {"msg": 1}}]},
             {"name": "plain", "ansible.builtin.debug": {"msg": 1}, "when": "x is defined"},
+            {"name": "rehearsal only", "ansible.builtin.debug": {"msg": 1}, "when": "ansible_check_mode"},
         )
     )
     assert result.ok, result.errors

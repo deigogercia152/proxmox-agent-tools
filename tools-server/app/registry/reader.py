@@ -43,6 +43,8 @@ def parse_image(image: str) -> tuple[str, str]:
         raise RegistryError(422, f"Invalid image name {image!r}; give the tag separately, without ':'")
     if registry == "docker.io" and "/" not in repo:
         repo = f"library/{repo}"
+    if registry == "docker.io" and repo.count("/") != 1:
+        raise RegistryError(422, f"Docker Hub images are '<namespace>/<name>': {image!r}")
     return registry, repo
 
 

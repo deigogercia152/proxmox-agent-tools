@@ -70,7 +70,7 @@ PORT = _int_range(1, 65535, "port")
 URL_PATH = _pattern(r"/[A-Za-z0-9._~/?=&%+-]{0,255}", "URL path")
 DEVICE = _pattern(r"/dev/(sd[a-z]{1,2}|nvme[0-9]{1,2}n[0-9]{1,2}|hd[a-z])", "disk device")
 CTID = _int_range(100, 999_999_999, "container id")
-IPV4 = _pattern(r"((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)", "IPv4 address")
+IPV4 = _pattern(r"((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])", "IPv4 address")
 HOSTNAME = _pattern(r"(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*\.?", "hostname")
 # egress_check: hosts that installs and image pulls need. Changing it needs ib-diag reinstalled on targets.
 EGRESS_HOSTS = (
@@ -268,7 +268,7 @@ def run(ctid: int | None, op: str, a: dict[str, str], exec_fn: Exec = _exec) -> 
             code, out, err = sh("ip", "-o", "-4", "addr", "show")
             if code != 0:
                 return code, "", err
-            if host not in re.findall(r"\binet (\d+\.\d+\.\d+\.\d+)/", out):
+            if host not in re.findall(r"\binet ([0-9.]+)[/ ]", out):
                 return 1, "", f"{host} is not an address of this target"
         url = f"http://{host}:{a['port']}{a['path']}"
         return sh("curl", "-sS", "-o", "/dev/null", "-D", "-", "--max-time", "5", "--max-redirs", "0", url)

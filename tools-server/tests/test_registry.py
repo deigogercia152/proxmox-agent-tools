@@ -42,7 +42,7 @@ def test_parse_image_resolves_the_registry(image, expected):
     assert parse_image(image) == expected
 
 
-@pytest.mark.parametrize("image", ["quay.io/x/y", "Nginx", "a/../b", "nginx:latest", "x;id", ""])
+@pytest.mark.parametrize("image", ["docker.io/a/b/c", "a/b/c", "quay.io/x/y", "Nginx", "a/../b", "nginx:latest", "x;id", ""])
 def test_parse_image_refuses_other_registries_and_malformed_names(image):
     with pytest.raises(RegistryError):
         parse_image(image)

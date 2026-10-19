@@ -206,7 +206,7 @@ class PlanFilter:
             result.errors.append(f"{where}: no module found.")
         label = task.get("name") or where
         conditions = task.get("when")
-        if any("ansible_check_mode" in str(c) for c in (conditions if isinstance(conditions, list) else [conditions])):
+        if any(re.search(r"\bnot\s+ansible_check_mode\b", str(c)) for c in (conditions if isinstance(conditions, list) else [conditions])):
             # Legitimate for steps that need an earlier install, but the dialog shows nothing for them.
             result.flagged.append(f"{label}: {SKIPPED_IN_CHECK}")
         for module in modules:
