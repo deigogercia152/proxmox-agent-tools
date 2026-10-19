@@ -29,6 +29,7 @@ _FORBIDDEN_MODULES = {
     "fetch": "writes files on the runner",
     "slurp": "use the read catalog (read_file) to inspect files",
     "pause": "waits for terminal input",
+    "include_vars": "put the vars in the playbook; a vars file could redefine the vars the runner sets",
 }
 # Lookups run on the controller: pipe/lines execute commands, file/env read the runner.
 _LOOKUP = re.compile(r"\b(lookup|query|q)\s*\(", re.IGNORECASE)
@@ -181,6 +182,8 @@ class PlanFilter:
                 result.errors.append(f"{where}: '{key}' is not allowed ({_FORBIDDEN_KEYS[key]}).")
             elif key in RUNNER_VARS:
                 result.errors.append(f"{where}: '{key}' is set by the runner and cannot be redefined by a plan.")
+            elif key in ("register", "loop_var") and str(value) in RUNNER_VARS:
+                result.errors.append(f"{where}: '{key}: {value}' would redefine a var set by the runner.")
             elif key.startswith("ansible_"):
                 result.errors.append(f"{where}: '{key}' is not allowed; the runner sets connection variables.")
             elif key == "check_mode" and value is not True:
@@ -194,6 +197,8 @@ class PlanFilter:
                         continue  # e.g. include_tasks: {file: ...} is checked one level down
                     if not _is_bundle_path(path):
                         result.errors.append(f"{where}: {key}={path!r} must be a relative path inside the plan.")
+            if key == "vars_files":
+                result.errors.append(f"{where}: vars_files is not allowed; put the vars in the playbook.")
             self._mapping(value, where, result)
 
     def _delegate(self, value: Any, where: str, result: FilterResult) -> None:

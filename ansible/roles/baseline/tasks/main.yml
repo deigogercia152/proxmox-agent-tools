@@ -2,9 +2,12 @@
   ansible.builtin.assert:
     that:
       - baseline_admin_keys | length > 0
+      # Its keys are set exclusively: on a runner user they would replace the runner's key mid-run.
+      - baseline_admin_user not in ['root', 'agent', 'ansible', 'diag', ansible_user | default('')]
     fail_msg: >-
-      baseline_admin_keys is empty: give at least one SSH public key for {{ baseline_admin_user }},
-      otherwise nobody could log in once root SSH and passwords are off.
+      baseline_admin_keys must hold at least one SSH public key, otherwise nobody could log in once root
+      SSH and passwords are off; and baseline_admin_user ({{ baseline_admin_user }}) must be a human
+      admin, never root or a runner user (agent, ansible, diag).
 
 - name: Read the SSH login user (not the become user)
   ansible.builtin.command: id -un

@@ -144,3 +144,8 @@ def test_baseline_defaults():
     assert defaults["baseline_admin_user"] == "diego" and defaults["baseline_admin_keys"] == []
     assert defaults["baseline_admin_nopasswd"] is True and defaults["baseline_timezone"] == "Etc/UTC"
     assert "ib_kind" in defaults["baseline_guest_agent"]
+
+
+def test_baseline_admin_can_never_be_root_or_a_runner_user():
+    checks = _tasks(BASELINE)["Check the baseline options"]["ansible.builtin.assert"]["that"]
+    assert any("'agent'" in c and "'ansible'" in c and "'diag'" in c and "'root'" in c for c in checks)

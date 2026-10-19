@@ -127,6 +127,11 @@ def test_lxc_without_address_is_read_through_its_host_and_needs_no_key(tmp_path)
         (EnrollRequest(name="vault", vmid=1000, address="10.0.0.300"), "address"),
         (EnrollRequest(name="vault", vmid=1000, address="10.0.0.21", groups=("bad group",)), "group"),
         (EnrollRequest(name="vault", vmid=1000, address="10.0.0.21", read_user="root;id"), "user"),
+        # A name or group that collides would silently widen what `hosts: <x>` targets.
+        (EnrollRequest(name="localhost", vmid=1000, address="10.0.0.21"), "reserved"),
+        (EnrollRequest(name="vms", vmid=1000, address="10.0.0.21"), "is a group"),
+        (EnrollRequest(name="vault", vmid=1000, address="10.0.0.21", groups=("media",)), "is a host"),
+        (EnrollRequest(name="vault", vmid=1000, address="10.0.0.21", groups=("all",)), "reserved"),
     ],
 )
 def test_refuses_unsafe_or_inconsistent_requests(tmp_path, request_, needle):

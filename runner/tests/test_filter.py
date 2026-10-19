@@ -28,11 +28,24 @@ def test_accepts_a_normal_service_plan_and_flags_unpredictable_tasks():
     assert result.hosts == {"media"}
 
 
-def test_plan_files_cannot_define_runner_vars_for_vars_files():
-    plan = play({"debug": {"msg": 1}}, vars_files=["files/v.yml"])
-    result = F.check(plan, {"files/v.yml": "port: 80\n  ib_diag_source: /run/secrets/ansible_ssh_key\n"})
-    assert any("ib_diag_source" in e and "set by the runner" in e for e in result.errors)
-    assert F.check(plan, {"files/v.yml": "msg: running on {{ ib_kind }}\n"}).ok
+@pytest.mark.parametrize(
+    "plays",
+    [
+        # Vars files can define anything in any YAML/JSON spelling: plans put their vars in the playbook.
+        play({"debug": {"msg": 1}}, vars_files=["files/v.yml"]),
+        play({"include_vars": {"file": "files/v.yml"}}),
+        play({"ansible.builtin.include_vars": "files/v.json"}),
+        # register and loop_var set variables through values, not keys.
+        play({"command": "true", "register": "ib_management_address"}),
+        play({"include_role": {"name": "ib_access"}, "loop": [1], "loop_control": {"loop_var": "ib_diag_source"}}),
+    ],
+)
+def test_plans_cannot_load_vars_files_or_bind_runner_vars_through_values(plays):
+    assert not F.check(plays, {"files/v.yml": '{"ib_diag_source": "/x/ib_diag.py"}'}).ok
+
+
+def test_templates_may_still_read_runner_vars():
+    assert F.check(play({"template": {"src": "templates/m.j2", "dest": "/etc/m"}}), {"templates/m.j2": "kind: {{ ib_kind }}\n"}).ok
 
 
 def test_flags_tasks_skipped_during_the_rehearsal():

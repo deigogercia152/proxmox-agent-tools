@@ -42,7 +42,7 @@ approve ─▶ hash + bytes on disk verified ─▶ snapshots ─▶ apply (stop
 | Plan files outside `files/` and `templates/` | Ansible auto-loads `library/`, `*_plugins/`, `group_vars/` and `ansible.cfg` placed next to a playbook. |
 | `secret_*` used without `no_log: true` and `diff: false` | The value would appear in the dialog and reach the model. |
 | References to VMID 105 (`qm … 105`, `/105.conf`, `vm-105-…`) or the management address | Hard rule. This check is a heuristic: at host tier your review is the real fence (ADR R2). |
-| Defining `ib_management_address`, `ib_diag_pubkey`, `ib_ansible_pubkey`, `ib_diag_source`, `ib_kind` or `ib_vmid` (play, role, task vars, `set_fact`, or a file loaded with `vars_files`) | The runner writes them for the managed roles. Play vars beat inventory vars, so a plan could point `ib_diag_source` at a runner secret and copy it to a target. |
+| Defining `ib_management_address`, `ib_diag_pubkey`, `ib_ansible_pubkey`, `ib_diag_source`, `ib_kind` or `ib_vmid` (play, role or task vars, `set_fact`, `register`, `loop_var`); `vars_files` and `include_vars` at all | The runner writes them for the managed roles. Play vars beat inventory vars, so a plan could point `ib_diag_source` at a runner secret and copy it to a target. |
 | A host-tier plan without `phase: n/m` | Changes to the host always go in phases. |
 | LXC targets while `ALLOW_PCT_REMOTE=false` | CVE-2026-16658 in `proxmox_pct_remote`. |
 

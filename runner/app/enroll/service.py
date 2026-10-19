@@ -29,6 +29,8 @@ KNOWN_HOSTS_FILE = "known_hosts"
 HOST_KEY_PATH = "/etc/ssh/ssh_host_ed25519_key.pub"
 # (read, write) users of a freshly created guest: cloud-init clones get `agent`, new LXCs only root's key.
 DEFAULT_USERS = {"vm": ("agent", "agent"), "lxc": ("agent", "root")}
+# Ansible's implicit names and the runner's own group: never a host or an extra group name.
+RESERVED = {"all", "ungrouped", "localhost", "enrolled"}
 _NAME = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
 
 
@@ -114,6 +116,15 @@ class EnrollService:
         return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {"all": {"children": {}}}
 
     def _check_conflicts(self, req: EnrollRequest, inv: Inventory, enrolled_names: set[str]) -> None:
+        if req.name in RESERVED or RESERVED & set(req.groups):
+            raise EnrollError(f"Names and groups {sorted(RESERVED)} are reserved")
+        groups = {g for t in inv.all() for g in t.groups}
+        hosts = {t.name for t in inv.all()}
+        if req.name in groups:
+            raise EnrollError(f"{req.name} is a group: `hosts: {req.name}` would target the whole group")
+        for group in req.groups:
+            if group in hosts and group != req.name:
+                raise EnrollError(f"{group} is a host: it cannot also be a group")
         for target in inv.all():
             if target.name == req.name and target.name not in enrolled_names:
                 raise EnrollError(f"{req.name} is already in iac/inventory.yml; edit it there")
