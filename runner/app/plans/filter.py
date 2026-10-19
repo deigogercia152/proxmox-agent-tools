@@ -180,7 +180,7 @@ class PlanFilter:
                 result.errors.append(f"{where}: '{key}' is a lookup that runs on the runner; use loop: with a list.")
             elif key in _FORBIDDEN_KEYS:
                 result.errors.append(f"{where}: '{key}' is not allowed ({_FORBIDDEN_KEYS[key]}).")
-            elif key in RUNNER_VARS:
+            elif key.strip() in RUNNER_VARS:
                 result.errors.append(f"{where}: '{key}' is set by the runner and cannot be redefined by a plan.")
             elif key in ("register", "loop_var") and str(value) in RUNNER_VARS:
                 result.errors.append(f"{where}: '{key}: {value}' would redefine a var set by the runner.")
