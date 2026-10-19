@@ -121,6 +121,32 @@ def build_router(diagnostics: Diagnostics | None) -> APIRouter:
     def os_info(target: str = _TARGET):
         return call(target, "os_info")
 
+    @router.get("/network", operation_id="network", summary="Addresses, routes and DNS resolvers")
+    def network(target: str = _TARGET):
+        """Interface addresses, the routing table (default gateway) and /etc/resolv.conf of a target."""
+        return call(target, "network")
+
+    @router.get("/dns_lookup", operation_id="dns_lookup", summary="Resolve a hostname from a target")
+    def dns_lookup(
+        target: str = _TARGET,
+        name: str = Query(..., max_length=253, description="Hostname, e.g. 'deb.debian.org' or 'vault.example.com'."),
+    ):
+        return call(target, "dns_lookup", name=name)
+
+    @router.get("/egress_check", operation_id="egress_check", summary="Can a target reach a package or image host")
+    def egress_check(
+        target: str = _TARGET,
+        host: str = Query(
+            ...,
+            max_length=64,
+            description="One of: deb.debian.org, security.debian.org, download.docker.com, registry-1.docker.io, "
+            "ghcr.io, github.com, pkgs.tailscale.com, acme-v02.api.letsencrypt.org. Check before plans that "
+            "install packages or pull images.",
+        ),
+    ):
+        """HTTPS status, remote address and time from the target to that host. Any HTTP status means it is reachable."""
+        return call(target, "egress_check", host=host)
+
     @router.get("/scan_target", operation_id="scan_target", summary="Everything needed to document one machine")
     def scan_target(target: str = _TARGET):
         """

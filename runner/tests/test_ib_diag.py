@@ -161,3 +161,34 @@ def test_http_check_refuses_addresses_the_target_does_not_own():
 def test_http_check_host_must_be_an_ipv4_literal(host):
     with pytest.raises(CatalogError):
         encode("http_check", {"port": "80", "host": host})
+
+
+def test_network_reports_addresses_routes_and_resolvers():
+    fake = FakeExec()
+    code, out, _ = run(101, "network", {}, fake)
+    assert code == 0 and out.count("ok") == 3
+    assert [call[4:] for call in fake.calls] == [["ip", "-br", "addr"], ["ip", "route"], ["cat", "/etc/resolv.conf"]]
+
+
+def test_dns_lookup_resolves_one_name_with_getent():
+    fake = FakeExec()
+    run(None, *decode(encode("dns_lookup", {"name": "deb.debian.org"}))[1:], fake)
+    assert fake.calls == [["getent", "ahostsv4", "deb.debian.org"]]
+
+
+@pytest.mark.parametrize("name", ["-x", "a b", "a;id", "$(id)", "a..b", "x" * 254])
+def test_dns_lookup_refuses_anything_but_a_hostname(name):
+    with pytest.raises(CatalogError):
+        encode("dns_lookup", {"name": name})
+
+
+def test_egress_check_probes_https_on_an_allowlisted_host():
+    fake = FakeExec()
+    run(None, *decode(encode("egress_check", {"host": "registry-1.docker.io"}))[1:], fake)
+    assert fake.calls[0][0] == "curl" and fake.calls[0][-1] == "https://registry-1.docker.io/"
+
+
+@pytest.mark.parametrize("host", ["example.com", "deb.debian.org.evil.com", "10.0.0.1"])
+def test_egress_check_refuses_hosts_outside_the_allowlist(host):
+    with pytest.raises(CatalogError):
+        encode("egress_check", {"host": host})

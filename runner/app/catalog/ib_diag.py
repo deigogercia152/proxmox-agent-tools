@@ -71,6 +71,20 @@ URL_PATH = _pattern(r"/[A-Za-z0-9._~/?=&%+-]{0,255}", "URL path")
 DEVICE = _pattern(r"/dev/(sd[a-z]{1,2}|nvme[0-9]{1,2}n[0-9]{1,2}|hd[a-z])", "disk device")
 CTID = _int_range(100, 999_999_999, "container id")
 IPV4 = _pattern(r"((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)", "IPv4 address")
+HOSTNAME = _pattern(r"(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,62})(\.[A-Za-z0-9]([A-Za-z0-9-]{0,62}))*\.?", "hostname")
+# egress_check: hosts that installs and image pulls need. Changing it needs ib-diag reinstalled on targets.
+EGRESS_HOSTS = (
+    "deb.debian.org", "security.debian.org", "download.docker.com", "registry-1.docker.io",
+    "ghcr.io", "github.com", "pkgs.tailscale.com", "acme-v02.api.letsencrypt.org",
+)  # fmt: skip
+
+
+def _egress_host(value: str) -> str:
+    if value not in EGRESS_HOSTS:
+        raise CatalogError(f"egress_check only probes: {', '.join(EGRESS_HOSTS)}")
+    return value
+
+
 _FILE_PATH = re.compile(r"/[A-Za-z0-9._@+/-]{1,255}")
 
 # read_file: only these trees, and never anything that looks like a credential.
@@ -132,6 +146,9 @@ OPS: dict[str, Op] = {
     "services": Op("Running systemd services.", {}, {}),
     "compose_projects": Op("Docker Compose projects and their config files.", {}, {}),
     "os_info": Op("OS release, kernel and uptime.", {}, {}),
+    "network": Op("Interface addresses, routes and DNS resolvers.", {}, {}),
+    "dns_lookup": Op("Resolve a hostname with the target's resolvers.", {"name": HOSTNAME}, {}),
+    "egress_check": Op("HTTPS reachability of a package or image host from the target.", {"host": _egress_host}, {}),
 }
 
 
@@ -265,6 +282,19 @@ def run(ctid: int | None, op: str, a: dict[str, str], exec_fn: Exec = _exec) -> 
             code, out, err = sh(*argv)
             parts.append(out if code == 0 else f"[{argv[0]}: {err.strip()}]")
         return 0, "\n".join(parts), ""
+    if op == "network":
+        parts = []
+        for argv in (("ip", "-br", "addr"), ("ip", "route"), ("cat", "/etc/resolv.conf")):
+            code, out, err = sh(*argv)
+            parts.append(out if code == 0 else f"[{' '.join(argv)}: {err.strip()}]")
+        return 0, "\n".join(parts), ""
+    if op == "dns_lookup":
+        return sh("getent", "ahostsv4", a["name"])
+    if op == "egress_check":
+        return sh(
+            "curl", "-sS", "-o", "/dev/null", "-w", "%{http_code} %{remote_ip} %{time_total}s\n",
+            "--max-time", "8", "--max-redirs", "0", f"https://{a['host']}/",
+        )  # fmt: skip
     if op == "read_file":
         # Resolve symlinks first and check the real target again: a link must not lead to a secret.
         code, real, err = sh("readlink", "-e", "--", a["path"])

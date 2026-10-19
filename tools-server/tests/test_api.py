@@ -210,6 +210,15 @@ def test_diagnostics_forward_typed_operations_to_the_runner(tmp_path):
         ("media", "http_check", {"port": 8080, "path": "/"}),
         ("media", "http_check", {"port": 8080, "path": "/", "host": "10.90.0.40"}),
     ]
+    fake.calls.clear()
+    client.get("/tools/network", params={"target": "media"}, headers=AUTH)
+    client.get("/tools/dns_lookup", params={"target": "media", "name": "deb.debian.org"}, headers=AUTH)
+    client.get("/tools/egress_check", params={"target": "media", "host": "ghcr.io"}, headers=AUTH)
+    assert fake.calls == [
+        ("media", "network", {}),
+        ("media", "dns_lookup", {"name": "deb.debian.org"}),
+        ("media", "egress_check", {"host": "ghcr.io"}),
+    ]
     denied = client.get("/tools/memory", params={"target": "management"}, headers=AUTH)
     assert denied.status_code == 403
     assert client.get("/tools/list_targets", headers=AUTH).json()["targets"][0]["name"] == "media"
