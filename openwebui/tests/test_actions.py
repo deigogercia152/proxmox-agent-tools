@@ -281,3 +281,60 @@ def test_rollback_needs_confirmation_of_the_runner_snapshot_list(tools):
     assert "ib-x" in dialog.prompts[0]["data"]["message"]
     assert result["ok"] is True
     assert tools.calls[-1][2] == {"hash": "h" * 64}
+
+
+def test_create_vm_from_iso_sends_the_same_body_as_before(tools):
+    tools.responses[("POST", "/proxmox/vm")] = (200, {"plan": {"vmid": 1002, "name": "win"}})
+    run(tools.create_vm("win", "local:iso/win.iso", "local-lvm", "vmbr1", __event_call__=Dialog(True)))
+    dry, execute = (c[2] for c in tools.calls)
+    assert dry == {
+        "name": "win",
+        "iso": "local:iso/win.iso",
+        "storage": "local-lvm",
+        "bridge": "vmbr1",
+        "cores": 2,
+        "memory_mb": 2048,
+        "disk_gb": 16,
+        "dry_run": True,
+    }
+    assert execute["vmid"] == 1002
+
+
+def test_create_vm_from_template_sends_the_template_fields(tools):
+    tools.responses[("POST", "/proxmox/vm")] = (200, {"plan": {"vmid": 1002, "name": "vault"}})
+    dialog = Dialog(True)
+    run(
+        tools.create_vm(
+            "vault", storage="local-lvm", bridge="vmbr1", template=9000, ip="192.168.20.30/24",
+            gateway="192.168.20.1", __event_call__=dialog,
+        )
+    )
+    dry, execute = (c[2] for c in tools.calls)
+    assert dry["template"] == 9000 and dry["iso"] is None
+    assert dry["ip"] == "192.168.20.30/24" and dry["gateway"] == "192.168.20.1"
+    assert "template 9000" in dialog.prompts[0]["data"]["title"]
+    assert execute["vmid"] == 1002 and execute["dry_run"] is False
+
+
+def test_set_guest_options_sends_only_what_changes_and_keeps_the_path_vmid(tools):
+    path = "/proxmox/guests/1003/options"
+    tools.responses[("POST", path)] = (200, {"plan": {"vmid": 1003, "changes": {"onboot": [0, 1]}, "delete": []}})
+    dialog = Dialog(True)
+    run(tools.set_guest_options(1003, onboot=True, delete_nic="net1", __event_call__=dialog))
+    dry, execute = (c[2] for c in tools.calls)
+    assert dry == {"onboot": True, "delete_nic": "net1", "dry_run": True}
+    assert execute == {"onboot": True, "delete_nic": "net1", "dry_run": False}
+    assert "onboot" in dialog.prompts[0]["data"]["message"]
+
+
+def test_set_guest_options_is_not_applied_when_rejected(tools):
+    tools.responses[("POST", "/proxmox/guests/1003/options")] = (200, {"plan": {"vmid": 1003}})
+    result = run(tools.set_guest_options(1003, detach_iso=True, __event_call__=Dialog(False)))
+    assert "rejected" in result
+    assert [c[2]["dry_run"] for c in tools.calls] == [True]
+
+
+def test_power_still_does_not_pin_a_vmid_in_the_body(tools):
+    tools.responses[("POST", "/proxmox/guests/1000/power")] = (200, {"plan": {"vmid": 1000}})
+    run(tools.power_guest(1000, "start", __event_call__=Dialog(True)))
+    assert tools.calls[-1][2] == {"action": "start", "dry_run": False}

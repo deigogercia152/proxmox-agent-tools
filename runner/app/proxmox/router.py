@@ -3,7 +3,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Path
 
 from .actions import ActionService, GuestNotInPool, PolicyViolation
-from .schemas import CreateLxc, CreateVm, PowerAction
+from .schemas import CreateLxc, CreateVm, GuestOptions, PowerAction
 
 log = logging.getLogger("runner.proxmox")
 
@@ -46,5 +46,9 @@ def build_router(service: ActionService | None) -> APIRouter:
     @router.post("/guests/{vmid}/power")
     def power(body: PowerAction, vmid: int = Path(..., ge=100), svc: ActionService = Depends(actions)):
         return _guard(lambda: svc.power(vmid, body))
+
+    @router.post("/guests/{vmid}/options")
+    def set_guest_options(body: GuestOptions, vmid: int = Path(..., ge=100), svc: ActionService = Depends(actions)):
+        return _guard(lambda: svc.set_guest_options(vmid, body))
 
     return router

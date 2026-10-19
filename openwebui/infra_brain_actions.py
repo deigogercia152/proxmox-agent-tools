@@ -1,7 +1,7 @@
 """
 title: Infra-Brain Actions
 description: Human-confirmed writes: Home Lab doc notes, Proxmox LXC/VM actions and Ansible plans.
-version: 2.2.0
+version: 2.3.0
 requirements: aiohttp
 """
 
@@ -179,8 +179,8 @@ class Tools:
 
     async def get_proxmox_policy(self) -> str:
         """
-        Return what may be created: pool, node, allowed LXC templates, ISOs, storages, bridges and size limits.
-        Call it before proposing a create_lxc or create_vm.
+        Return what may be created: pool, node, allowed LXC templates, VM templates, ISOs, storages, bridges
+        and size limits. Call it before proposing a create_lxc, create_vm or set_guest_options.
         """
         return self._result(*await self._call("GET", "/proxmox/policy"))
 
@@ -191,9 +191,9 @@ class Tools:
             return self._result(status, preview)
         if not await _confirm(event_call, title, _lines(preview["plan"])):
             return "The user rejected this action. Do not retry unless the user asks."
-        # Execute exactly the approved plan: pin the VMID shown in the dialog.
+        # Execute exactly the approved plan: pin the VMID a create picked (guest actions carry it in the path).
         approved = {**body, "dry_run": False}
-        if "vmid" in preview["plan"] and "/power" not in path:
+        if "vmid" in preview["plan"] and "/guests/" not in path:
             approved["vmid"] = preview["plan"]["vmid"]
         return self._result(*await self._call("POST", path, approved))
 
@@ -241,24 +241,32 @@ class Tools:
     async def create_vm(
         self,
         name: str,
-        iso: str,
-        storage: str,
-        bridge: str,
+        iso: str = "",
+        storage: str = "",
+        bridge: str = "",
         cores: int = 2,
         memory_mb: int = 2048,
         disk_gb: int = 16,
+        template: int = 0,
+        ip: str = "",
+        gateway: str = "",
         __event_call__: EventCall = None,
     ) -> str:
         """
-        Create a VM in the AI pool with an installer ISO attached. The user must confirm it in a dialog.
-        The OS installation itself is done by the user from the Proxmox console.
+        Create a VM in the AI pool. The user must confirm it in a dialog. Prefer a template: the VM is cloned
+        from it and boots already installed, with user 'agent' holding the runner's key, the given address,
+        onboot set and the disk resized; it is started right away. Use an installer ISO only for special cases
+        (e.g. Windows): the user then installs the OS from the Proxmox console. Give exactly one of template or iso.
         :param name: Lowercase VM name.
-        :param iso: One of the allowed ISOs from get_proxmox_policy.
+        :param iso: One of the allowed ISOs from get_proxmox_policy. Empty when using a template.
         :param storage: One of the allowed storages.
         :param bridge: One of the allowed bridges.
         :param cores: CPU cores.
         :param memory_mb: RAM in MB.
-        :param disk_gb: Disk size in GB.
+        :param disk_gb: Disk size in GB (a template disk is grown to this size).
+        :param template: VMID of one of the allowed vm_templates from get_proxmox_policy. 0 when using an ISO.
+        :param ip: Template only: 'dhcp' (default) or a CIDR like 192.168.20.30/24.
+        :param gateway: Template only: gateway IP when ip is static, empty otherwise.
         """
         body = {
             "name": name,
@@ -269,7 +277,46 @@ class Tools:
             "memory_mb": memory_mb,
             "disk_gb": disk_gb,
         }
-        return await self._confirmed_action("/proxmox/vm", body, "Create VM?", __event_call__)
+        title = "Create VM?"
+        if template:
+            # Only the template fields are sent, so the ISO request stays exactly as before.
+            body = {**body, "iso": iso or None, "template": int(template), "ip": ip or "dhcp", "gateway": gateway or None}
+            title = f"Clone VM from template {int(template)}?"
+        return await self._confirmed_action("/proxmox/vm", body, title, __event_call__)
+
+    async def set_guest_options(
+        self,
+        vmid: int,
+        onboot: Optional[bool] = None,
+        detach_iso: bool = False,
+        delete_nic: str = "",
+        cores: int = 0,
+        memory_mb: int = 0,
+        __event_call__: EventCall = None,
+    ) -> str:
+        """
+        Change options of a VM/LXC of the AI pool. The user must confirm the old and new values in a dialog.
+        Give only what should change; a request that changes nothing is refused.
+        :param vmid: VMID of the guest.
+        :param onboot: True or False to start (or not) the guest when the host boots; omit to leave it.
+        :param detach_iso: Eject the installer ISO (VMs only).
+        :param delete_nic: Network interface to remove, e.g. 'net1'. The last one cannot be removed.
+        :param cores: New CPU cores, 0 to leave them.
+        :param memory_mb: New RAM in MB, 0 to leave it.
+        """
+        body: dict = {}
+        if onboot is not None:
+            body["onboot"] = onboot
+        if detach_iso:
+            body["detach_iso"] = True
+        if delete_nic:
+            body["delete_nic"] = delete_nic
+        if cores:
+            body["cores"] = cores
+        if memory_mb:
+            body["memory_mb"] = memory_mb
+        title = f"Change options of guest {int(vmid)}?"
+        return await self._confirmed_action(f"/proxmox/guests/{int(vmid)}/options", body, title, __event_call__)
 
     async def power_guest(self, vmid: int, action: str, __event_call__: EventCall = None) -> str:
         """
