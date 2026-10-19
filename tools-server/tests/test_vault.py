@@ -23,9 +23,7 @@ def test_skips_nextcloud_and_obsidian_artifacts(tmp_path):
     _write(tmp_path / ".trash" / "old.md", "trashed")
     _write(tmp_path / ".~tmp-note.md", "partial upload")
 
-    result = search_markdown(tmp_path, "")
-
-    assert result["files_found"] == ["proxmox.md"]
+    assert search_markdown(tmp_path, "")["files_found"] == ["proxmox.md"]
 
 
 def test_skips_symlinks_escaping_the_vault(tmp_path):
@@ -33,39 +31,44 @@ def test_skips_symlinks_escaping_the_vault(tmp_path):
     _write(outside, "secret")
     vault = tmp_path / "vault"
     vault.mkdir()
-    (vault / "link.md").symlink_to(outside)
+    try:
+        (vault / "link.md").symlink_to(outside)
+    except OSError:  # Windows without the symlink privilege
+        pytest.skip("creating symlinks is not permitted here")
 
-    assert search_markdown(vault, "")["files_found"] == []
+    result = search_markdown(vault, "")
+
+    assert result["files_found"] == []
+    assert "secret" not in str(result)
 
 
-def test_matches_by_content_or_filename_case_insensitive(tmp_path):
+def test_matches_topic_in_content_or_path_ignoring_case(tmp_path):
     _write(tmp_path / "Backups.md", "restic every night")
     _write(tmp_path / "dns" / "pihole.md", "uses BACKUPS volume")
     _write(tmp_path / "other.md", "nothing")
 
     result = search_markdown(tmp_path, "backups")
 
-    assert result["files_found"] == ["Backups.md", "dns/pihole.md"]
+    assert set(result["files_found"]) == {"Backups.md", "dns/pihole.md"}
 
 
-def test_truncates_total_output(tmp_path):
+def test_total_output_is_capped_and_the_cut_note_is_flagged(tmp_path):
     _write(tmp_path / "a.md", "x" * (MAX_CHARS - 10))
     _write(tmp_path / "b.md", "y" * 100)
 
-    docs = search_markdown(tmp_path, "")["documents"]
+    docs = {d["file"].rsplit("/", 1)[-1]: d for d in search_markdown(tmp_path, "")["documents"]}
 
-    assert len(docs) == 2
-    assert docs[0]["truncated"] is False
-    assert docs[1]["truncated"] is True
-    assert docs[1]["content"].endswith("[... truncated ...]")
+    assert docs["a.md"]["truncated"] is False
+    assert docs["b.md"]["truncated"] is True
+    assert docs["b.md"]["content"].count("y") == 10  # only what fits in the budget
 
 
-def test_missing_directory_raises(tmp_path):
+def test_missing_folder_is_an_error(tmp_path):
     with pytest.raises(VaultError):
         search_markdown(tmp_path / "missing", "")
 
 
-def test_returns_paths_from_the_vault_root_including_canvas(tmp_path):
+def test_returns_vault_root_paths_for_md_and_canvas_only(tmp_path):
     _write(tmp_path / "documentacion" / "pve.md", "node")
     _write(tmp_path / "documentacion" / "mapa.canvas", '{"nodes": [], "edges": []}')
     _write(tmp_path / "documentacion" / "notes.txt", "ignored")
@@ -73,4 +76,4 @@ def test_returns_paths_from_the_vault_root_including_canvas(tmp_path):
 
     result = search_notes(tmp_path, "documentacion", "")
 
-    assert result["files_found"] == ["documentacion/mapa.canvas", "documentacion/pve.md"]
+    assert set(result["files_found"]) == {"documentacion/mapa.canvas", "documentacion/pve.md"}

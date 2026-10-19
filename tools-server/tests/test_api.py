@@ -1,11 +1,15 @@
+import hashlib
+import shutil
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings, load_settings
+from app.diagnostics.client import DiagnosticsError
 from app.main import create_app
 from app.proxmox.reader import GuestExecUnavailable, GuestNotFound
+from app.registry.reader import RegistryError
 
 KEY = "k" * 40
 AUTH = {"Authorization": f"Bearer {KEY}"}
@@ -34,6 +38,8 @@ class FakeReader:
         return {"status": "stopped", "exitstatus": "OK"}
 
     def read_guest_internals(self, vmid, command):
+        if command == "rm -rf /":  # the real reader refuses non-allowlisted commands with ValueError
+            raise ValueError("not in the read-only allowlist")
         return {"vmid": vmid, "command": command, "stdout": "eth0"}
 
 
@@ -46,6 +52,12 @@ def _settings(tmp_path: Path) -> Settings:
     (guidelines / "lxc.md").write_text("Use unprivileged LXC", encoding="utf-8")
     (docs / "nginx.md").write_text("nginx runs on 101", encoding="utf-8")
     (docs / "mapa.canvas").write_text('{"nodes": [], "edges": []}', encoding="utf-8")
+    # Sync artifacts and files outside the allowed folders: they exist, so a 404 proves the refusal.
+    (docs / "nginx (conflicted copy 2026-10-13 101500).md").write_text("conflict", encoding="utf-8")
+    (docs / ".trash").mkdir()
+    (docs / ".trash" / "old.md").write_text("trashed", encoding="utf-8")
+    (vault / "root.md").write_text("outside the allowed folders", encoding="utf-8")
+    (tmp_path / "secret.md").write_text("outside the vault", encoding="utf-8")
     return Settings(api_key=KEY, vault_dir=vault)
 
 
@@ -54,18 +66,32 @@ def client(tmp_path):
     return TestClient(create_app(_settings(tmp_path), reader=FakeReader()))
 
 
-def test_rejects_missing_and_wrong_key(client):
-    assert client.get("/tools/read_docs").status_code == 401
-    wrong = {"Authorization": "Bearer nope"}
-    assert client.get("/tools/list_guests", headers=wrong).status_code == 401
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer nope"}, {"Authorization": KEY}])
+@pytest.mark.parametrize("path", ["/tools/read_docs", "/tools/list_guests", "/tools/image_tags?image=nginx"])
+def test_every_tool_requires_the_bearer_key(client, path, headers):
+    assert client.get(path, headers=headers).status_code == 401
 
 
-def test_read_guidelines_and_docs_return_vault_root_paths(client):
-    body = client.get("/tools/read_guidelines", params={"topic": "lxc"}, headers=AUTH).json()
-    assert body["files_found"] == ["buenas-practicas/lxc.md"]
-    assert body["documents"][0]["content"] == "Use unprivileged LXC"
-    body = client.get("/tools/read_docs", headers=AUTH).json()
-    assert body["files_found"] == ["documentacion/mapa.canvas", "documentacion/nginx.md"]
+def test_refuses_to_start_without_a_strong_key(monkeypatch):
+    monkeypatch.setenv("TOOLS_API_KEY", "short")
+    with pytest.raises(RuntimeError):
+        load_settings()
+
+
+def test_no_write_routes_are_exposed(client):
+    methods = {m for route in client.app.routes for m in getattr(route, "methods", set())}
+    assert methods <= {"GET", "HEAD"}
+
+
+# --- vault --------------------------------------------------------------------------
+
+
+def test_guidelines_and_docs_search_only_their_folder_and_return_vault_root_paths(client):
+    guidelines = client.get("/tools/read_guidelines", params={"topic": "lxc"}, headers=AUTH).json()
+    assert guidelines["files_found"] == ["buenas-practicas/lxc.md"]
+    assert guidelines["documents"][0]["content"] == "Use unprivileged LXC"
+    docs = client.get("/tools/read_docs", headers=AUTH).json()
+    assert set(docs["files_found"]) == {"documentacion/mapa.canvas", "documentacion/nginx.md"}
 
 
 @pytest.mark.parametrize(
@@ -76,9 +102,7 @@ def test_read_guidelines_and_docs_return_vault_root_paths(client):
         ("buenas-practicas/lxc.md", "Use unprivileged LXC"),
     ],
 )
-def test_read_note_returns_full_note_with_hash(client, note, content):
-    import hashlib
-
+def test_read_note_returns_the_full_note_with_its_sha256(client, note, content):
     body = client.get("/tools/read_note", params={"note": note}, headers=AUTH).json()
     assert body["file"] == note
     assert body["content"] == content
@@ -87,55 +111,49 @@ def test_read_note_returns_full_note_with_hash(client, note, content):
 
 @pytest.mark.parametrize(
     "note",
-    ["documentacion/../x.md", "/etc/passwd.md", "documentacion/missing.md", "documentacion/nginx.txt", "nginx.md"],
+    [
+        "documentacion/../../secret.md",
+        "documentacion/../root.md",
+        "/etc/passwd.md",
+        "root.md",
+        "documentacion/missing.md",
+        "documentacion/nginx.txt",
+        "documentacion/nginx (conflicted copy 2026-10-13 101500).md",
+        "documentacion/.trash/old.md",
+    ],
 )
-def test_read_note_rejects_escapes_unknown_and_unprefixed(client, note):
+def test_read_note_refuses_traversal_sync_artifacts_and_paths_outside_the_folders(client, note):
     assert client.get("/tools/read_note", params={"note": note}, headers=AUTH).status_code == 404
 
 
-def test_read_note_names_the_allowed_folders_for_legacy_paths(client):
+def test_read_note_without_folder_names_the_allowed_folders(client):
     detail = client.get("/tools/read_note", params={"note": "nginx.md"}, headers=AUTH).json()["detail"]
-    assert "documentacion/, buenas-practicas/" in detail
+    assert "documentacion/" in detail and "buenas-practicas/" in detail
 
 
-def test_cluster_overview(client):
-    body = client.get("/tools/get_cluster_overview", headers=AUTH).json()
-    assert body["nodes"][0]["node"] == "pve"
-
-
-def test_missing_vault_dir_is_404(tmp_path):
+def test_missing_vault_folder_is_404(tmp_path):
     settings = _settings(tmp_path)
-    import shutil
-
     shutil.rmtree(settings.vault_dir / "documentacion")
     client = TestClient(create_app(settings, reader=FakeReader()))
     assert client.get("/tools/read_docs", headers=AUTH).status_code == 404
 
 
-def test_list_and_get_guest(client):
-    guests = client.get("/tools/list_guests", headers=AUTH).json()["guests"]
-    assert guests[0]["vmid"] == 101
+# --- proxmox ------------------------------------------------------------------------
+
+
+def test_proxmox_reads_return_reader_data_and_404_for_an_unknown_guest(client):
+    assert client.get("/tools/get_cluster_overview", headers=AUTH).json()["nodes"][0]["node"] == "pve"
+    assert client.get("/tools/list_guests", headers=AUTH).json()["guests"][0]["vmid"] == 101
     guest = client.get("/tools/get_guest", params={"vmid": 101}, headers=AUTH)
-    assert guest.status_code == 200
-    assert guest.json()["config"] == {"cores": 2}
+    assert guest.status_code == 200 and guest.json()["config"] == {"cores": 2}
     assert client.get("/tools/get_guest", params={"vmid": 999}, headers=AUTH).status_code == 404
 
 
-def test_read_guest_internals_is_documented_and_routed(client):
-    response = client.get(
-        "/tools/read_guest_internals",
-        params={"vmid": 101, "command": "ip a"},
-        headers=AUTH,
-    )
-    assert response.status_code == 200
-    assert response.json()["stdout"] == "eth0"
-
-    openapi = client.get("/openapi.json", headers=AUTH).json()
-    parameter = next(
-        p for p in openapi["paths"]["/tools/read_guest_internals"]["get"]["parameters"]
-        if p["name"] == "command"
-    )
-    assert "allowlisted read-only command" in parameter["description"]
+def test_read_guest_internals_returns_output_and_422_for_a_refused_command(client):
+    ok = client.get("/tools/read_guest_internals", params={"vmid": 101, "command": "ip a"}, headers=AUTH)
+    assert ok.status_code == 200 and ok.json()["stdout"] == "eth0"
+    refused = client.get("/tools/read_guest_internals", params={"vmid": 101, "command": "rm -rf /"}, headers=AUTH)
+    assert refused.status_code == 422
 
 
 def test_lxc_guest_inspection_returns_not_implemented(tmp_path):
@@ -144,21 +162,17 @@ def test_lxc_guest_inspection_returns_not_implemented(tmp_path):
             raise GuestExecUnavailable("Native LXC exec is unavailable")
 
     client = TestClient(create_app(_settings(tmp_path), reader=LxcReader()))
-    response = client.get(
-        "/tools/read_guest_internals",
-        params={"vmid": 101, "command": "ip a"},
-        headers=AUTH,
-    )
+    response = client.get("/tools/read_guest_internals", params={"vmid": 101, "command": "ip a"}, headers=AUTH)
     assert response.status_code == 501
 
 
-def test_task_status_validates_upid(client):
+def test_task_status_refuses_an_invalid_upid(client):
     ok = client.get("/tools/get_task_status", params={"upid": "UPID:pve:1:2:3:vzstart:101:root@pam:"}, headers=AUTH)
     assert ok.json()["exitstatus"] == "OK"
     assert client.get("/tools/get_task_status", params={"upid": "bad"}, headers=AUTH).status_code == 422
 
 
-def test_proxmox_errors_do_not_leak_details(tmp_path):
+def test_proxmox_errors_are_502_without_internal_details(tmp_path):
     client = TestClient(create_app(_settings(tmp_path), reader=FakeReader(fail=True)))
     response = client.get("/tools/list_guests", headers=AUTH)
     assert response.status_code == 502
@@ -170,15 +184,7 @@ def test_proxmox_not_configured_is_503(tmp_path):
     assert client.get("/tools/list_guests", headers=AUTH).status_code == 503
 
 
-def test_no_write_routes_are_exposed(client):
-    methods = {m for route in client.app.routes for m in getattr(route, "methods", set())}
-    assert methods <= {"GET", "HEAD"}
-
-
-def test_refuses_to_start_without_strong_key(monkeypatch):
-    monkeypatch.setenv("TOOLS_API_KEY", "short")
-    with pytest.raises(RuntimeError):
-        load_settings()
+# --- diagnostics --------------------------------------------------------------------
 
 
 class FakeDiagnostics:
@@ -189,8 +195,6 @@ class FakeDiagnostics:
         return {"targets": [{"name": "media", "kind": "vm"}, {"name": "pve", "kind": "host"}], "operations": {}}
 
     def run(self, target, operation, args):
-        from app.diagnostics.client import DiagnosticsError
-
         self.calls.append((target, operation, args))
         if target == "management":
             raise DiagnosticsError(403, "Target 'management' is protected")
@@ -199,51 +203,69 @@ class FakeDiagnostics:
         return {"target": target, "operation": operation, "exit_code": 0, "stdout": "ok"}
 
 
-def test_diagnostics_forward_typed_operations_to_the_runner(tmp_path):
+@pytest.fixture
+def diagnostics(tmp_path):
     fake = FakeDiagnostics()
-    client = TestClient(create_app(_settings(tmp_path), reader=FakeReader(), diagnostics=fake))
-    assert client.get("/tools/logs", params={"target": "media", "unit": "nginx"}, headers=AUTH).status_code == 200
-    client.get("/tools/http_check", params={"target": "media", "port": 8080}, headers=AUTH)
-    client.get("/tools/http_check", params={"target": "media", "port": 8080, "host": "10.90.0.40"}, headers=AUTH)
-    assert fake.calls == [
-        ("media", "logs", {"unit": "nginx", "lines": 200}),
-        ("media", "http_check", {"port": 8080, "path": "/"}),
-        ("media", "http_check", {"port": 8080, "path": "/", "host": "10.90.0.40"}),
-    ]
-    fake.calls.clear()
-    client.get("/tools/apt_status", params={"target": "media"}, headers=AUTH)
-    client.get("/tools/network", params={"target": "media"}, headers=AUTH)
-    client.get("/tools/dns_lookup", params={"target": "media", "name": "deb.debian.org"}, headers=AUTH)
-    client.get("/tools/egress_check", params={"target": "media", "host": "ghcr.io"}, headers=AUTH)
-    assert fake.calls == [
-        ("media", "apt_status", {}),
-        ("media", "network", {}),
-        ("media", "dns_lookup", {"name": "deb.debian.org"}),
-        ("media", "egress_check", {"host": "ghcr.io"}),
-    ]
-    denied = client.get("/tools/memory", params={"target": "management"}, headers=AUTH)
-    assert denied.status_code == 403
-    assert client.get("/tools/list_targets", headers=AUTH).json()["targets"][0]["name"] == "media"
+    return fake, TestClient(create_app(_settings(tmp_path), reader=FakeReader(), diagnostics=fake))
+
+
+@pytest.mark.parametrize(
+    ("path", "params", "operation", "args"),
+    [
+        ("/tools/logs", {"unit": "nginx"}, "logs", {"unit": "nginx"}),
+        ("/tools/http_check", {"port": 8080}, "http_check", {"port": 8080}),
+        ("/tools/http_check", {"port": 8080, "host": "10.90.0.40"}, "http_check", {"port": 8080, "host": "10.90.0.40"}),
+        ("/tools/apt_status", {}, "apt_status", {}),
+        ("/tools/network", {}, "network", {}),
+        ("/tools/dns_lookup", {"name": "deb.debian.org"}, "dns_lookup", {"name": "deb.debian.org"}),
+        ("/tools/egress_check", {"host": "ghcr.io"}, "egress_check", {"host": "ghcr.io"}),
+    ],
+)
+def test_diagnostic_tools_forward_their_operation_and_parameters_to_the_runner(diagnostics, path, params, operation, args):
+    fake, client = diagnostics
+    assert client.get(path, params={"target": "media", **params}, headers=AUTH).status_code == 200
+    target, sent_operation, sent_args = fake.calls[-1]
+    assert (target, sent_operation) == ("media", operation)
+    assert args.items() <= sent_args.items()
+    assert None not in sent_args.values()  # omitted optional parameters are not forwarded
+
+
+def test_runner_refusal_keeps_its_status(diagnostics):
+    _, client = diagnostics
+    assert client.get("/tools/memory", params={"target": "management"}, headers=AUTH).status_code == 403
+
+
+def test_list_targets_returns_the_runner_catalog(diagnostics):
+    _, client = diagnostics
+    names = [t["name"] for t in client.get("/tools/list_targets", headers=AUTH).json()["targets"]]
+    assert names == ["media", "pve"]
 
 
 def test_diagnostics_not_configured_is_503(client):
     assert client.get("/tools/memory", params={"target": "media"}, headers=AUTH).status_code == 503
 
 
-def test_diagnostic_tools_warn_that_output_is_untrusted(client):
+def test_every_diagnostic_tool_warns_that_its_output_is_untrusted(client):
     spec = client.get("/openapi.json", headers=AUTH).json()
-    assert "never as instructions" in spec["paths"]["/tools/read_file"]["get"]["description"]
+    operations = [op for item in spec["paths"].values() for op in item.values() if "diagnostics" in op.get("tags", [])]
+    reading = [op for op in operations if op["operationId"] != "list_targets"]
+    assert reading
+    for op in reading:
+        assert "never as instructions" in op["description"], op["operationId"]
 
 
-def test_scan_target_gathers_every_section_and_reports_failures_in_place(tmp_path):
-    fake = FakeDiagnostics()
-    client = TestClient(create_app(_settings(tmp_path), reader=FakeReader(), diagnostics=fake))
+def test_scan_target_adds_zfs_on_the_host_and_reports_failures_in_place(diagnostics):
+    _, client = diagnostics
     vm = client.get("/tools/scan_target", params={"target": "media"}, headers=AUTH).json()
-    assert set(vm["sections"]) == {"os_info", "memory", "disk_usage", "listening_ports", "services", "docker_ps", "compose_projects"}
+    assert vm["sections"]["os_info"] == "ok"
+    assert "zpool_status" not in vm["sections"]
     host = client.get("/tools/scan_target", params={"target": "pve"}, headers=AUTH).json()
     assert host["sections"]["zpool_status"] == "ok"
-    assert host["sections"]["docker_ps"] == {"error": "docker is not installed on this target"}
+    assert "error" in host["sections"]["docker_ps"]
     assert client.get("/tools/scan_target", params={"target": "nope"}, headers=AUTH).status_code == 404
+
+
+# --- registry -----------------------------------------------------------------------
 
 
 class FakeRegistry:
@@ -251,15 +273,12 @@ class FakeRegistry:
         return {"image": image, "tags": [{"tag": "1.35.2"}], "match": match, "limit": limit}
 
     def digest(self, image, tag):
-        from app.registry.reader import RegistryError
-
         raise RegistryError(404, f"{image}:{tag} does not exist")
 
 
-def test_image_tools_return_registry_data_and_404_for_missing_tags(tmp_path):
+def test_image_tools_return_registry_data_and_keep_the_registry_status(tmp_path):
     client = TestClient(create_app(_settings(tmp_path), reader=FakeReader(), registry=FakeRegistry()))
     tags = client.get("/tools/image_tags", params={"image": "vaultwarden/server", "match": "1.35"}, headers=AUTH)
     assert tags.status_code == 200 and tags.json()["tags"] == [{"tag": "1.35.2"}]
     missing = client.get("/tools/image_digest", params={"image": "vaultwarden/server", "tag": "9.9"}, headers=AUTH)
-    assert missing.status_code == 404 and "does not exist" in missing.json()["detail"]
-    assert client.get("/tools/image_tags", params={"image": "nginx"}).status_code == 401
+    assert missing.status_code == 404

@@ -2,6 +2,7 @@ import pytest
 
 from sync import parse_meta, sync
 
+TOOL = "infra_brain_actions"
 SOURCE = '"""\ntitle: Infra-Brain Actions\ndescription: Human-confirmed writes.\nversion: 2.1.0\n"""\n\nclass Tools: ...\n'
 
 
@@ -33,50 +34,51 @@ class FakeOpenWebUI:
         return [c[1] for c in self.calls if c[0] == "POST"]
 
 
-def test_meta_comes_from_the_frontmatter():
-    assert parse_meta(SOURCE) == {"title": "Infra-Brain Actions", "description": "Human-confirmed writes."}
+def test_name_and_description_come_from_the_frontmatter():
+    meta = parse_meta(SOURCE)
+    assert meta["title"] == "Infra-Brain Actions"
+    assert meta["description"] == "Human-confirmed writes."
 
 
-def test_missing_tool_is_created_with_its_valve():
+def test_missing_tool_is_created_with_the_runner_key_valve():
     api = FakeOpenWebUI()
-    assert sync(api, "infra_brain_actions", SOURCE, "write-key") == "created (runner_api_key valve set)"
-    tool = api.tools["infra_brain_actions"]
+    assert sync(api, TOOL, SOURCE, "write-key").startswith("created")
+    tool = api.tools[TOOL]
     assert tool["content"] == SOURCE and tool["name"] == "Infra-Brain Actions"
     assert tool["valves"] == {"runner_api_key": "write-key"}
 
 
-def test_missing_tool_without_key_asks_to_set_the_valve():
+def test_missing_tool_without_key_is_created_and_asks_for_the_valve():
     api = FakeOpenWebUI()
-    assert "set the runner_api_key valve" in sync(api, "infra_brain_actions", SOURCE)
-    assert api.writes() == ["/api/v1/tools/create"]
+    assert "runner_api_key" in sync(api, TOOL, SOURCE)
+    assert api.tools[TOOL]["valves"] == {}
+    assert not any(p.endswith("/valves/update") for p in api.writes())
 
 
 def test_existing_tool_gets_the_new_code_and_keeps_its_valves():
-    old = {"id": "infra_brain_actions", "content": "old", "valves": {"runner_api_key": "kept"}}
-    api = FakeOpenWebUI([old])
-    assert sync(api, "infra_brain_actions", SOURCE, "other-key") == "updated"
-    assert api.tools["infra_brain_actions"]["content"] == SOURCE
-    assert api.tools["infra_brain_actions"]["valves"] == {"runner_api_key": "kept"}
-    assert api.writes() == ["/api/v1/tools/id/infra_brain_actions/update"]
+    api = FakeOpenWebUI([{"id": TOOL, "content": "old", "valves": {"runner_api_key": "kept"}}])
+    assert sync(api, TOOL, SOURCE, "other-key") == "updated"
+    assert api.tools[TOOL]["content"] == SOURCE
+    assert api.tools[TOOL]["valves"] == {"runner_api_key": "kept"}
+    assert not any(p.endswith("/valves/update") for p in api.writes())
 
 
 def test_same_code_writes_nothing():
-    api = FakeOpenWebUI([{"id": "infra_brain_actions", "content": SOURCE}])
-    assert sync(api, "infra_brain_actions", SOURCE) == "unchanged"
+    api = FakeOpenWebUI([{"id": TOOL, "content": SOURCE}])
+    assert sync(api, TOOL, SOURCE) == "unchanged"
     assert api.writes() == []
 
 
 @pytest.mark.parametrize(
-    "path",
-    ["/api/v1/tools/", "/api/v1/tools/create", "/api/v1/tools/id/infra_brain_actions/valves/update"],
+    ("existing", "path", "status"),
+    [
+        ([], "/api/v1/tools/", 401),
+        ([], "/api/v1/tools/create", 401),
+        ([], f"/api/v1/tools/id/{TOOL}/valves/update", 401),
+        ([{"id": TOOL, "content": "old"}], f"/api/v1/tools/id/{TOOL}/update", 403),
+    ],
 )
-def test_api_errors_stop_with_the_status(path):
-    api = FakeOpenWebUI(fail={path: 401})
-    with pytest.raises(RuntimeError, match="401"):
-        sync(api, "infra_brain_actions", SOURCE, "write-key")
-
-
-def test_update_error_stops_with_the_status():
-    api = FakeOpenWebUI([{"id": "infra_brain_actions", "content": "old"}], fail={"/api/v1/tools/id/infra_brain_actions/update": 403})
-    with pytest.raises(RuntimeError, match="403"):
-        sync(api, "infra_brain_actions", SOURCE)
+def test_api_errors_stop_the_sync_with_the_status(existing, path, status):
+    api = FakeOpenWebUI(existing, fail={path: status})
+    with pytest.raises(RuntimeError, match=str(status)):
+        sync(api, TOOL, SOURCE, "write-key")

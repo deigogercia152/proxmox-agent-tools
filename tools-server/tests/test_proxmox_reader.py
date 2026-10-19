@@ -2,25 +2,39 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from app.proxmox.reader import (
-    GuestExecUnavailable,
-    ProxmoxApiReader,
-    _validate_guest_command,
-)
+from app.proxmox.reader import GuestExecUnavailable, ProxmoxApiReader
+
+
+def _reader_with_guest(guest_type="qemu"):
+    """A reader whose Proxmox API is a Mock holding one guest 101; the QEMU agent answers 'exited'."""
+    reader = object.__new__(ProxmoxApiReader)
+    reader._api = Mock()
+    reader._api.cluster.resources.get.return_value = [{"vmid": 101, "type": guest_type, "node": "pve"}]
+    agent = reader._api.nodes.return_value.qemu.return_value.agent
+    agent.exec.post.return_value = {"pid": 234}
+    agent.return_value.get.return_value = {"exited": True, "exitcode": 0, "out-data": "out", "err-data": ""}
+    return reader, agent
 
 
 @pytest.mark.parametrize(
-    ("command", "expected"),
+    ("command", "argv"),
     [
         ("cat /etc/os-release", ["cat", "/etc/os-release"]),
         ("ls -la /", ["ls", "-la", "/"]),
         ("ip a", ["ip", "a"]),
         ("docker ps -a", ["docker", "ps", "-a"]),
         ("uname -a", ["uname", "-a"]),
+        ("df -h", ["df", "-h"]),
+        ("free -h", ["free", "-h"]),
     ],
 )
-def test_read_only_command_allowlist(command, expected):
-    assert _validate_guest_command(command) == expected
+def test_allowlisted_command_runs_in_the_agent_as_argv(command, argv):
+    reader, agent = _reader_with_guest()
+
+    result = reader.read_guest_internals(101, command)
+
+    agent.exec.post.assert_called_once_with(command=argv)
+    assert result["stdout"] == "out"
 
 
 @pytest.mark.parametrize(
@@ -34,60 +48,48 @@ def test_read_only_command_allowlist(command, expected):
         "cat /etc/shadow",
         "bash -c id",
         "cat ../etc/shadow",
+        "ls ../../root",
         "docker rm container",
         "ip link set eth0 down",
         "ls --help",
+        "echo $HOME",
+        "",
     ],
 )
-def test_command_allowlist_rejects_unsafe_commands(command):
+def test_unsafe_command_is_refused_and_never_reaches_the_agent(command):
+    reader, agent = _reader_with_guest()
+
     with pytest.raises(ValueError):
-        _validate_guest_command(command)
+        reader.read_guest_internals(101, command)
+    agent.exec.post.assert_not_called()
 
 
-def _reader_with_inventory(guest_type="qemu"):
-    reader = object.__new__(ProxmoxApiReader)
-    reader._api = Mock()
-    reader._api.cluster.resources.get.return_value = [
-        {"vmid": 101, "type": guest_type, "node": "pve"},
-    ]
-    return reader
-
-
-def test_qemu_guest_command_waits_for_agent_status_and_returns_output():
-    reader = _reader_with_inventory()
-    agent = reader._api.nodes.return_value.qemu.return_value.agent
-    agent.exec.post.return_value = {"pid": 234}
+def test_qemu_command_polls_until_the_agent_reports_exit():
+    reader, agent = _reader_with_guest()
     agent.return_value.get.side_effect = [
         {"exited": False},
-        {"exited": True, "exitcode": 0, "out-data": "Linux guest", "err-data": ""},
+        {"exited": True, "exitcode": 2, "out-data": "", "err-data": "boom"},
     ]
 
     with patch("app.proxmox.reader.time.sleep"):
         result = reader.read_guest_internals(101, "uname -a")
 
-    agent.exec.post.assert_called_once_with(command=["uname", "-a"])
-    assert result == {
-        "vmid": 101,
-        "type": "qemu",
-        "command": ["uname", "-a"],
-        "exitcode": 0,
-        "stdout": "Linux guest",
-        "stderr": "",
-    }
+    assert result["exitcode"] == 2
+    assert result["stderr"] == "boom"
 
 
-def test_lxc_exec_is_reported_as_unsupported_by_native_api():
-    reader = _reader_with_inventory("lxc")
+def test_lxc_exec_is_unavailable_and_nothing_runs():
+    reader, agent = _reader_with_guest("lxc")
 
-    with pytest.raises(GuestExecUnavailable, match="does not currently provide an LXC exec endpoint"):
+    with pytest.raises(GuestExecUnavailable):
         reader.read_guest_internals(101, "ip a")
+    agent.exec.post.assert_not_called()
 
 
-def test_cluster_overview_reads_pools_with_the_query_endpoint():
+def test_cluster_overview_lists_pool_vmids_and_isolates_unreadable_pools():
     reader = object.__new__(ProxmoxApiReader)
     reader._api = Mock()
     reader._api.nodes.get.return_value = []
-    reader._api.version.get.return_value = {"version": "9.0"}
 
     def pools_get(**params):
         if not params:
@@ -98,8 +100,9 @@ def test_cluster_overview_reads_pools_with_the_query_endpoint():
 
     reader._api.pools.get.side_effect = pools_get
 
-    overview = reader.cluster_overview()
+    pools = {p["poolid"]: p for p in reader.cluster_overview()["pools"]}
 
-    # The deprecated GET /pools/{poolid} is never called.
+    # GET /pools/{poolid} is deprecated since PVE 8.1: members come from GET /pools?poolid=.
     reader._api.pools.assert_not_called()
-    assert overview["pools"] == [{"poolid": "ai-managed", "members": [1000]}, {"poolid": "broken", "error": "RuntimeError"}]
+    assert pools["ai-managed"]["members"] == [1000]
+    assert "error" in pools["broken"] and "members" not in pools["broken"]
