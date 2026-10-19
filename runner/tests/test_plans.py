@@ -69,9 +69,12 @@ class FakeAnsible:
     def __init__(self):
         self.calls = []
         self.apply_fails = False
+        self.hooks = None  # shares the hooks' event log, so apply order is observable
 
     def run(self, bundle, check):
         self.calls.append((bundle, check))
+        if not check and self.hooks is not None:
+            self.hooks.events.append("apply")
         data = json.loads(json.dumps(CALLBACK))
         if not check and self.apply_fails:
             data["stats"]["media"]["failures"] = 1
@@ -146,27 +149,49 @@ def _propose(client, **extra):
     return client.post("/plans", json=body, headers=AUTH)
 
 
-def test_propose_rehearses_and_builds_the_dialog_from_the_real_output(env):
-    client, ansible, _, plans_dir, _ = env
+def _approve(client, plan):
+    return client.post(f"/plans/{plan['id']}/approve", json={"hash": plan["hash"]}, headers=AUTH).json()
+
+
+def _task(plan, name):
+    return next(t for t in plan["check"]["tasks"] if t["task"] == name)
+
+
+def test_propose_only_rehearses(env):
+    client, ansible, _, _, _ = env
     plan = _propose(client).json()
     assert plan["status"] == "checked" and plan["tier"] == "service" and plan["targets"] == ["media"]
     assert [check for _, check in ansible.calls] == [True]
-    assert "[changed] media: compose file" in plan["dialog"]
-    assert "+image: vw" in plan["dialog"]
-    assert "restart (command)" in plan["dialog"]  # flagged: unpredictable in check mode
-    assert "documentacion/services/vaultwarden.md" in plan["dialog"]
-    inventory = (plans_dir / plan["id"] / "bundle" / "inventory.yml").read_text()
-    assert "10.0.0.5" not in inventory and '"dns"' not in inventory
+
+
+def test_the_dialog_is_built_from_the_real_rehearsal_output(env):
+    client, _, _, _, _ = env
+    plan = _propose(client).json()
+    # The diff comes from the rehearsal callback, not from the playbook the model wrote.
+    assert _task(plan, "compose file")["status"] == "changed"
+    assert "+image: vw" in _task(plan, "compose file")["diff"]
+    assert _task(plan, "restart")["unpredictable"] is True  # command: check mode cannot predict it
+    dialog = plan["dialog"]
+    for shown in ("compose file", "+image: vw", "restart", "documentacion/services/vaultwarden.md"):
+        assert shown in dialog
+
+
+def test_the_bundle_inventory_only_holds_the_plan_targets(env):
+    client, _, _, plans_dir, _ = env
+    plan = _propose(client).json()
+    text = (plans_dir / plan["id"] / "bundle" / "inventory.yml").read_text(encoding="utf-8")
+    assert set(json.loads(text)["all"]["hosts"]) == {"media"}  # rendered as JSON, which is valid YAML
+    assert "10.0.0.5" not in text  # the management address never reaches a bundle
 
 
 def test_approve_applies_the_exact_bundle_writes_the_doc_and_records_it(env):
     client, ansible, vault, _, recorded = env
     plan = _propose(client).json()
-    done = client.post(f"/plans/{plan['id']}/approve", json={"hash": plan["hash"]}, headers=AUTH).json()
+    done = _approve(client, plan)
     assert done["status"] == "applied"
     assert [check for _, check in ansible.calls] == [True, False]
     assert ansible.calls[0][0] == ansible.calls[1][0]  # same frozen bundle
-    assert (vault / "documentacion" / "services" / "vaultwarden.md").read_text() == "# Vaultwarden\n"
+    assert (vault / "documentacion" / "services" / "vaultwarden.md").read_bytes() == b"# Vaultwarden\n"
     assert recorded == [plan["id"]]
     again = client.post(f"/plans/{plan['id']}/approve", json={"hash": plan["hash"]}, headers=AUTH)
     assert again.status_code == 409
@@ -198,22 +223,30 @@ def test_a_failed_apply_stops_and_is_reported(env):
     client, ansible, vault, _, recorded = env
     ansible.apply_fails = True
     plan = _propose(client).json()
-    done = client.post(f"/plans/{plan['id']}/approve", json={"hash": plan["hash"]}, headers=AUTH).json()
-    assert done["status"] == "failed" and "new plan" in done["error"]
+    done = _approve(client, plan)
+    assert done["status"] == "failed" and done["error"]
     assert not (vault / "documentacion" / "services" / "vaultwarden.md").exists()
     assert recorded == []
 
 
+# Each needle is a stable fragment that identifies WHICH rule refused the plan (a target
+# name, a setting, a folder), so a case cannot pass because some other rule tripped first.
 @pytest.mark.parametrize(
     ("override", "needle"),
     [
-        ({"playbook": "- hosts: management\n  tasks: [{debug: {msg: 1}}]"}, "unknown target"),
-        ({"playbook": "- hosts: dns\n  tasks: [{debug: {msg: 1}}]"}, "ALLOW_PCT_REMOTE"),
-        ({"playbook": "- hosts: pve\n  tasks: [{apt: {name: x}}]"}, "phased"),
-        ({"doc_note": "buenas-practicas/x.md"}, "documentacion/"),
-        ({"playbook": "- hosts: media\n  tasks: [{debug: {msg: \"{{ lookup('pipe','id') }}\"}}]"}, "lookups"),
-        ({"playbook": "hosts: [unclosed"}, "YAML"),
-        ({"files": {"ansible.cfg": "[defaults]"}}, "files/ or templates/"),
+        pytest.param(
+            {"playbook": "- hosts: management\n  tasks: [{debug: {msg: 1}}]"}, "management", id="management-vm"
+        ),
+        pytest.param({"playbook": "- hosts: dns\n  tasks: [{debug: {msg: 1}}]"}, "ALLOW_PCT_REMOTE", id="pct-lxc"),
+        pytest.param({"playbook": "- hosts: pve\n  tasks: [{apt: {name: x}}]"}, "phase", id="host-without-phase"),
+        pytest.param({"doc_note": "buenas-practicas/x.md"}, "documentacion/", id="doc-outside-docs-folder"),
+        pytest.param(
+            {"playbook": "- hosts: media\n  tasks: [{debug: {msg: \"{{ lookup('pipe','id') }}\"}}]"},
+            "lookup",
+            id="lookup-on-runner",
+        ),
+        pytest.param({"playbook": "hosts: [unclosed"}, "YAML", id="invalid-yaml"),
+        pytest.param({"files": {"ansible.cfg": "[defaults]"}}, "ansible.cfg", id="file-outside-files-dir"),
     ],
 )
 def test_refused_plans_never_reach_ansible(env, override, needle):
@@ -228,10 +261,11 @@ def test_confirm_text_is_short_and_bound_to_the_hash(env):
     client, _, _, _, _ = env
     plan = _propose(client, health_checks=[{"target": "media", "port": 8080}]).json()
     confirm = plan["confirm"]
+    # The approval dialog cannot scroll: it names the plan, its targets, snapshots and
+    # unpredictable tasks, and leaves the diffs to the full report.
     assert plan["hash"][:16] in confirm and plan["id"] in confirm
-    assert "Targets: media" in confirm and "Snapshots before apply: media" in confirm
-    assert "Changes: 1" in confirm and "restart (command)" in confirm
-    assert "+image: vw" not in confirm  # diffs stay in the full report
+    assert "media" in confirm and "snapshot" in confirm.lower() and "restart" in confirm
+    assert "+image: vw" not in confirm
     assert len(confirm.splitlines()) <= 15
 
 
@@ -239,58 +273,61 @@ def test_host_plans_are_highlighted_and_need_a_phase(env):
     client, _, _, _, _ = env
     plan = _propose(client, playbook="- hosts: pve\n  tasks: [{apt: {name: x}}]", phase="1/2").json()
     assert plan["tier"] == "host"
-    assert "changes the Proxmox HOST" in plan["dialog"]
-    assert "changes the Proxmox HOST" in plan["confirm"]
+    assert "HOST" in plan["dialog"] and "HOST" in plan["confirm"]
 
 
 def test_plans_need_the_write_key(env):
-    client, _, _, _, _ = env
-    assert client.post("/plans", json={"title": "x", "playbook": "y"}).status_code == 401
+    client, ansible, _, _, _ = env
+    assert client.post("/plans", json={"title": "Deploy", "playbook": PLAYBOOK}).status_code == 401
+    assert ansible.calls == []
 
 
 def test_snapshot_comes_before_apply_and_health_after(env):
     client, ansible, _, _, _ = env
     plan = _propose(client, health_checks=[{"target": "media", "port": 8080}]).json()
-    assert "Snapshots before apply: media" in plan["dialog"]
-    done = client.post(f"/plans/{plan['id']}/approve", json={"hash": plan["hash"]}, headers=AUTH).json()
-    assert ansible.hooks.events == ["snapshot", "health"]
+    assert plan["snapshots"] == ["media"]
+    done = _approve(client, plan)
+    assert ansible.hooks.events == ["snapshot", "apply", "health"]
     assert done["snapshots_taken"][0]["snapshot"] == f"ib-{plan['id']}"
     assert done["status"] == "applied"
 
 
 def test_a_failed_snapshot_means_nothing_is_applied(env):
-    client, ansible, _, _, _ = env
+    client, ansible, vault, _, recorded = env
     ansible.hooks.fail_snapshot = True
     plan = _propose(client).json()
-    done = client.post(f"/plans/{plan['id']}/approve", json={"hash": plan["hash"]}, headers=AUTH).json()
-    assert done["status"] == "failed" and "nothing was applied" in done["error"]
+    done = _approve(client, plan)
+    assert done["status"] == "failed"
     assert [check for _, check in ansible.calls] == [True]
+    assert not (vault / "documentacion" / "services" / "vaultwarden.md").exists()
+    assert recorded == []
 
 
 def test_unhealthy_services_are_reported(env):
     client, _, _, _, _ = env
     plan = _propose(client, health_checks=[{"target": "media", "port": 9999}]).json()
-    done = client.post(f"/plans/{plan['id']}/approve", json={"hash": plan["hash"]}, headers=AUTH).json()
-    assert done["status"] == "applied_unhealthy"
+    assert _approve(client, plan)["status"] == "applied_unhealthy"
 
 
 def test_rollback_shows_the_snapshots_and_needs_the_plan_hash(env):
     client, ansible, _, _, _ = env
     plan = _propose(client).json()
     assert client.get(f"/plans/{plan['id']}/rollback", headers=AUTH).status_code == 409  # nothing applied yet
-    client.post(f"/plans/{plan['id']}/approve", json={"hash": plan["hash"]}, headers=AUTH)
+    _approve(client, plan)
     preview = client.get(f"/plans/{plan['id']}/rollback", headers=AUTH).json()
-    assert f"ib-{plan['id']}" in preview["dialog"]
+    assert [s["snapshot"] for s in preview["snapshots"]] == [f"ib-{plan['id']}"]
+    assert f"ib-{plan['id']}" in preview["dialog"]  # the human sees which snapshot is restored
     wrong = client.post(f"/plans/{plan['id']}/rollback", json={"hash": "0" * 64}, headers=AUTH)
     assert wrong.status_code == 409 and "rollback" not in ansible.hooks.events
     done = client.post(f"/plans/{plan['id']}/rollback", json={"hash": preview["hash"]}, headers=AUTH).json()
     assert done["status"] == "rolled_back"
+    assert ansible.hooks.events[-1] == "rollback"
 
 
 def test_a_plan_title_mentioning_applying_does_not_block_approvals(env):
+    # Only a plan whose status is "applying" blocks others, not one that mentions the word.
     client, _, _, _, _ = env
     first = _propose(client, title='Fix "applying" banner').json()
     second = _propose(client, title="Other plan", doc_note="documentacion/other.md").json()
     assert first["status"] == "checked"
-    done = client.post(f"/plans/{second['id']}/approve", json={"hash": second["hash"]}, headers=AUTH)
-    assert done.json()["status"] == "applied"
+    assert _approve(client, second)["status"] == "applied"

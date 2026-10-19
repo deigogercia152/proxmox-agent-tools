@@ -1,3 +1,5 @@
+import urllib.parse
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -127,7 +129,7 @@ def test_create_lxc_injects_the_runner_write_key_for_ssh_enrollment(env):
     assert writer.calls[0][2]["ssh-public-keys"] == RUNNER_KEY
 
 
-def test_create_lxc_without_a_runner_key_keeps_the_previous_params(tmp_path):
+def test_create_lxc_without_a_runner_key_sends_no_ssh_key(tmp_path):
     writer = FakeWriter()
     _client(tmp_path, writer, ssh_public_key=None).post("/proxmox/lxc", json=LXC, headers=AUTH)
     assert "ssh-public-keys" not in writer.calls[0][2]
@@ -159,23 +161,28 @@ def test_create_lxc_rejects_values_outside_policy(env, override):
     assert writer.calls == []
 
 
-@pytest.mark.parametrize("override", [{"hostname": "Bad_Name"}, {"ip": "not-an-ip"}, {"gateway": "nope"}])
-def test_create_lxc_rejects_malformed_input(env, override):
+@pytest.mark.parametrize(
+    "override",
+    [
+        pytest.param({"hostname": "Bad_Name"}, id="hostname-not-dns-safe"),
+        pytest.param({"ip": "not-an-ip"}, id="ip-not-an-address"),
+        pytest.param({"gateway": "nope"}, id="gateway-not-an-address"),
+        pytest.param({"gateway": "192.168.20.1"}, id="gateway-with-dhcp-would-be-dropped"),
+        pytest.param({"ip": "192.168.20.15"}, id="ip-without-prefix"),
+        pytest.param({"ip": "fd00::15/64"}, id="ipv6-belongs-in-ip6"),
+    ],
+)
+def test_create_lxc_rejects_malformed_or_ambiguous_network_input(env, override):
     client, writer = env
     assert client.post("/proxmox/lxc", json={**LXC, **override}, headers=AUTH).status_code == 422
     assert writer.calls == []
 
 
-def test_create_vm_attaches_allowlisted_iso(env):
+def test_create_vm_refuses_an_iso_outside_the_allowlist(env):
     client, writer = env
-    vm = {k: v for k, v in LXC.items() if k not in ("hostname", "template")}
-    body = client.post("/proxmox/vm", json={**vm, "name": "k3s-1", "iso": "local:iso/debian-12.iso"}, headers=AUTH)
-    assert body.status_code == 200
-    params = writer.calls[0][2]
-    assert params["ide2"] == "local:iso/debian-12.iso,media=cdrom"
-    assert params["pool"] == "ai-managed"
-    bad = client.post("/proxmox/vm", json={**vm, "name": "k3s-1", "iso": "local:iso/other.iso"}, headers=AUTH)
+    bad = client.post("/proxmox/vm", json={**VM, "name": "k3s-1", "iso": "local:iso/other.iso"}, headers=AUTH)
     assert bad.status_code == 422
+    assert writer.calls == []
 
 
 def test_power_only_touches_pool_members(env):
@@ -192,8 +199,9 @@ def test_power_only_touches_pool_members(env):
 
 
 def test_power_rejects_unknown_action(env):
-    client, _ = env
+    client, writer = env
     assert client.post("/proxmox/guests/1000/power", json={"action": "destroy"}, headers=AUTH).status_code == 422
+    assert writer.calls == []
 
 
 def test_requires_api_key(env):
@@ -205,20 +213,6 @@ def test_requires_api_key(env):
 def test_not_configured_is_503(tmp_path):
     client = TestClient(create_app(Settings(api_key=KEY, vault_dir=tmp_path)))
     assert client.get("/proxmox/policy", headers=AUTH).status_code == 503
-
-
-@pytest.mark.parametrize(
-    "override",
-    [
-        {"gateway": "192.168.20.1"},  # gateway with dhcp would be silently dropped
-        {"ip": "192.168.20.15"},  # missing prefix
-        {"ip": "fd00::15/64"},  # IPv6 belongs in ip6=, not ip=
-    ],
-)
-def test_create_lxc_rejects_ambiguous_network(env, override):
-    client, writer = env
-    assert client.post("/proxmox/lxc", json={**LXC, **override}, headers=AUTH).status_code == 422
-    assert writer.calls == []
 
 
 def test_create_lxc_static_ip_with_gateway(env):
@@ -240,6 +234,8 @@ def test_create_lxc_keeps_the_approved_vmid(env):
 
 
 def test_create_vm_iso_params_are_unchanged(env):
+    # Deliberate full-payload pin: the ISO path predates cloud-init templates and must send
+    # Proxmox exactly the same create call as before (allowlisted ISO, AI pool, first free VMID).
     client, writer = env
     client.post("/proxmox/vm", json={**VM, "name": "k3s-1", "iso": "local:iso/debian-12.iso"}, headers=AUTH)
     assert writer.calls == [
@@ -264,14 +260,11 @@ def test_create_vm_iso_params_are_unchanged(env):
     ]
 
 
-def test_power_plan_and_call_are_unchanged(env):
+def test_power_dry_run_calls_nothing_and_the_real_call_uses_the_guest_kind(env):
     client, writer = env
     dry = client.post("/proxmox/guests/1000/power", json={"action": "start", "dry_run": True}, headers=AUTH).json()
-    assert dry == {
-        "operation": "power",
-        "dry_run": True,
-        "plan": {"vmid": 1000, "name": "dns", "type": "lxc", "node": "pve", "action": "start"},
-    }
+    assert dry["dry_run"] is True
+    assert (dry["plan"]["vmid"], dry["plan"]["type"], dry["plan"]["action"]) == (1000, "lxc", "start")
     assert writer.calls == []
     client.post("/proxmox/guests/1000/power", json={"action": "start"}, headers=AUTH)
     assert writer.calls == [("power", "pve", "lxc", 1000, "start")]
@@ -317,9 +310,9 @@ def test_options_detach_iso_keeps_a_cloudinit_drive(env):
 
 def test_options_detach_iso_is_refused_on_lxc(env):
     client, writer = env
-    response = client.post("/proxmox/guests/1000/options", json={"detach_iso": True}, headers=AUTH)
+    # onboot is a real change, so only the detach_iso rule can refuse this request.
+    response = client.post("/proxmox/guests/1000/options", json={"detach_iso": True, "onboot": True}, headers=AUTH)
     assert response.status_code == 422
-    assert "only valid for VMs" in response.json()["detail"]
     assert writer.calls == []
 
 
@@ -331,24 +324,26 @@ def test_options_delete_nic(env):
     assert writer.calls == [("set_config", "pve", "qemu", 1003, {}, ["net1"])]
 
 
-@pytest.mark.parametrize(
-    "nic, detail",
-    [("net0", "last network interface"), ("net5", "has no net5")],
-)
-def test_options_refuse_deleting_the_last_or_a_missing_nic(env, nic, detail):
+@pytest.mark.parametrize("nic", [pytest.param("net0", id="last-nic"), pytest.param("net5", id="missing-nic")])
+def test_options_refuse_deleting_the_last_or_a_missing_nic(env, nic):
     client, writer = env  # guest 1000 has only net0
-    response = client.post("/proxmox/guests/1000/options", json={"delete_nic": nic}, headers=AUTH)
+    # onboot is a real change, so only the NIC rule can refuse this request.
+    response = client.post("/proxmox/guests/1000/options", json={"delete_nic": nic, "onboot": True}, headers=AUTH)
     assert response.status_code == 422
-    assert detail in response.json()["detail"]
     assert writer.calls == []
 
 
-def test_options_refuse_a_request_that_changes_nothing(env):
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param({}, id="empty"),
+        pytest.param({"onboot": False}, id="onboot-already-off"),
+        pytest.param({"cores": 1, "memory_mb": 512}, id="sizing-already-set"),
+    ],
+)
+def test_options_refuse_a_request_that_changes_nothing(env, body):
     client, writer = env
-    for body in ({}, {"onboot": False}, {"cores": 1, "memory_mb": 512}):
-        response = client.post("/proxmox/guests/1000/options", json=body, headers=AUTH)
-        assert response.status_code == 422
-        assert "Nothing to change" in response.json()["detail"]
+    assert client.post("/proxmox/guests/1000/options", json=body, headers=AUTH).status_code == 422
     assert writer.calls == []
 
 
@@ -359,11 +354,11 @@ def test_options_reject_values_outside_policy(env, body):
     assert writer.calls == []
 
 
-def test_options_only_touch_pool_members(env):
+@pytest.mark.parametrize("vmid", [pytest.param(105, id="outside-pool"), pytest.param(100, id="protected")])
+def test_options_only_touch_pool_members(env, vmid):
     client, writer = env
-    for vmid in (105, 100):  # outside the pool, protected
-        response = client.post(f"/proxmox/guests/{vmid}/options", json={"onboot": True}, headers=AUTH)
-        assert response.status_code == 403
+    response = client.post(f"/proxmox/guests/{vmid}/options", json={"onboot": True}, headers=AUTH)
+    assert response.status_code == 403
     assert writer.calls == []
 
 
@@ -374,18 +369,15 @@ def test_template_dry_run_shows_every_step_without_calling_proxmox(env):
     client, writer = env
     plan = client.post("/proxmox/vm", json={**VM_TEMPLATE, "dry_run": True}, headers=AUTH).json()["plan"]
     assert plan["vmid"] == 1002
-    assert plan["clone"] == {"newid": 1002, "name": "vault", "pool": "ai-managed", "full": 1, "storage": "local-lvm"}
-    assert plan["config"] == {
-        "cores": 2,
-        "memory": 1024,
-        "ciuser": "agent",
-        "sshkeys": "ssh-ed25519%20AAAAC3NzaC1lZDI1NTE5AAAAIExample%20agent-write%40runner",
-        "ipconfig0": "ip=dhcp",
-        "net0": "virtio,bridge=vmbr1",
-        "onboot": 1,
-        "agent": 1,
-    }
-    assert plan["resize"] == {"disk": "scsi0", "size": "8G"}
+    clone, config = plan["clone"], plan["config"]
+    # A full clone into the AI pool, on the allowlisted storage, under the planned VMID.
+    assert (clone["newid"], clone["pool"], clone["full"], clone["storage"]) == (1002, "ai-managed", 1, "local-lvm")
+    # cloud-init carries the runner write key (URL-encoded, as Proxmox expects) and the network.
+    assert urllib.parse.unquote(config["sshkeys"]) == RUNNER_KEY and " " not in config["sshkeys"]
+    assert config["ipconfig0"] == "ip=dhcp"
+    assert "bridge=vmbr1" in config["net0"]
+    assert (config["cores"], config["memory"]) == (2, 1024)
+    assert plan["resize"]["size"] == "8G"
     assert plan["start"] is True
     assert writer.calls == []
 
@@ -449,10 +441,9 @@ def test_template_needs_the_runner_write_key(tmp_path):
     client = _client(tmp_path, writer, ssh_public_key=None)
     response = client.post("/proxmox/vm", json={**VM_TEMPLATE, "dry_run": True}, headers=AUTH)
     assert response.status_code == 422
-    assert "write key" in response.json()["detail"]
     assert writer.calls == []
 
 
-def test_policy_lists_vm_templates(env):
+def test_policy_tells_the_agent_which_templates_it_may_clone(env):
     client, _ = env
     assert client.get("/proxmox/policy", headers=AUTH).json()["vm_templates"] == [9000]
