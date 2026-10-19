@@ -28,6 +28,7 @@
     owner: root
     group: root
     mode: "0755"
+  tags: [ib_diag]
 
 - name: diag key - forced command, management address only, no pty or forwarding
   ansible.posix.authorized_key:

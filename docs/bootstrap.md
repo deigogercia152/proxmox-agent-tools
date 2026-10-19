@@ -23,14 +23,19 @@ Run everything from `/opt/infra-brain` on the management VM, or from any machine
    # edit addresses, VMIDs and ib_management_address
    ```
 
-3. Run the bootstrap with your own admin access:
+3. Accept each target's host key once, after checking it (see [First contact](#first-contact-with-a-new-machine)).
+
+4. Run the bootstrap with your own admin access. `--ask-pass` needs `sshpass` on this machine (`apt install sshpass`):
 
    ```bash
    ansible-galaxy collection install -r ansible/requirements.yml
-   ansible-playbook -i iac/inventory.yml ansible/bootstrap.yml -u root --ask-pass
+   # Debian guests: the user you created in the installer, with sudo. No root login needed.
+   ansible-playbook -i iac/inventory.yml ansible/bootstrap.yml -u <admin> --become --ask-pass --ask-become-pass
+   # Proxmox host (it has no sudo): root
+   ansible-playbook -i iac/inventory.yml ansible/bootstrap.yml -u root --ask-pass --limit pve
    ```
 
-4. Check that it worked:
+5. Check that it worked:
 
    ```bash
    ssh -i secrets/diag_ssh_key diag@192.168.1.10 memory           # prints free -h
@@ -38,7 +43,38 @@ Run everything from `/opt/infra-brain` on the management VM, or from any machine
    ssh -i secrets/diag_ssh_key diag@192.168.1.10 'lxc 101 memory' # runs inside container 101
    ```
 
-5. Restart the runner so it loads the secrets: `docker compose up -d runner`.
+6. Restart the runner: `docker compose up -d --force-recreate runner`. Inventory edits apply without a restart, but `secrets/known_hosts` is mounted as a Docker secret. The bootstrap rewrites that file, and a running container keeps seeing the old copy, so the restart is needed after every bootstrap run.
+
+## First contact with a new machine
+
+Ansible checks host keys, so the first connection to a new machine fails with `Please add this host's fingerprint to your known_hosts file`. Do not turn the check off: accept the key only after you compare it with the one the machine shows on its own console.
+
+1. In the Proxmox console of the guest: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`
+2. On the management VM:
+
+   ```bash
+   ssh-keyscan -t ed25519 <address> 2>/dev/null | ssh-keygen -lf -   # must print the same SHA256:...
+   ssh-keyscan -t ed25519 <address> >> ~/.ssh/known_hosts             # only if it matched
+   ```
+
+If the fingerprints differ, stop: something else answers at that address.
+
+## After the bootstrap
+
+- If you enabled `PermitRootLogin yes` or `PasswordAuthentication yes` to run it, remove that drop-in and run `systemctl restart ssh`. The runner only needs the `diag` and `ansible` keys.
+- Reserve the guest's address in your DHCP server. Host keys are stored by address, so a new address breaks the runner until you bootstrap again.
+
+## Updating ib-diag on the targets
+
+New read operations, such as `network` or `egress_check`, exist only on targets that have the new `ib-diag`. On an older target they fail with `Unknown operation`. After pulling a new version, update only the dispatcher. From the management VM, the runner's `ansible` key does it without any password:
+
+```bash
+ansible-playbook -i iac/inventory.yml ansible/bootstrap.yml --tags ib_diag \
+  -u ansible --private-key secrets/ansible_ssh_key --become \
+  --ssh-common-args '-o UserKnownHostsFile=secrets/known_hosts'
+```
+
+The target guard still runs with `--tags`, so the management VM is still refused.
 
 ## What the bootstrap creates
 
@@ -60,6 +96,8 @@ Some decisions to keep in mind:
 ## Adding a machine later
 
 1. Add it to `iac/inventory.yml`.
-2. Run the bootstrap with `--limit <name>`. Its host key is added to `secrets/known_hosts` and the other entries are kept.
+2. Accept its host key after checking it ([First contact](#first-contact-with-a-new-machine)).
+3. Run the bootstrap with `--limit <name>`. Its host key is added to `secrets/known_hosts` and the other entries are kept.
+4. Restart the runner, and clean up as described in [After the bootstrap](#after-the-bootstrap).
 
-New VMs created with cloud-init can receive the same users and keys at first boot instead.
+[ADR 0002](adr/0002-natural-language-management.md) replaces these steps with guests cloned from a cloud-init template and enrolled from the chat. Until that ships, this manual path is the only one.

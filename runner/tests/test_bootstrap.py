@@ -55,3 +55,9 @@ def test_bootstrap_skips_lxcs_and_refuses_the_management_vm():
 def test_dispatcher_installed_is_the_one_the_runner_validates_with():
     defaults = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text())
     assert defaults["ib_diag_source"].endswith("runner/app/catalog/ib_diag.py")
+
+
+def test_ib_diag_can_be_updated_alone_without_skipping_the_target_guard():
+    assert "ib_diag" in _tasks()["Install the ib-diag dispatcher"]["tags"]
+    play = yaml.safe_load((ROOT / "bootstrap.yml").read_text())[0]
+    assert "always" in play["pre_tasks"][0]["tags"]

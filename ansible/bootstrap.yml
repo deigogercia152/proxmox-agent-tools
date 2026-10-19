@@ -1,6 +1,8 @@
 # One-off bootstrap, run BY HAND by you (never by the runner), with your own admin access:
 #
-#   ansible-playbook -i iac/inventory.yml ansible/bootstrap.yml -u root --ask-pass
+#   ansible-playbook -i iac/inventory.yml ansible/bootstrap.yml -u <admin> --become --ask-pass --ask-become-pass
+#
+# After changing runner/app/catalog/ib_diag.py, update only the dispatcher with --tags ib_diag.
 #
 # It creates on the Proxmox host and on every VM:
 #   diag     read catalog only: SSH forced command "sudo -n /usr/local/sbin/ib-diag"
@@ -19,6 +21,7 @@
           - ansible_host != ib_management_address
           - (ib_vmid | default(0) | int) not in (ib_protected_vmids | default([105]))
         fail_msg: "{{ inventory_hostname }} is not a runner target"
+      tags: [always]
   roles:
     - ib_access
 
