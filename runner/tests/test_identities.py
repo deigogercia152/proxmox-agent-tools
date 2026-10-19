@@ -62,10 +62,19 @@ def test_reads_use_the_target_user_and_lxcs_use_their_host_user():
     assert [(a, u) for a, _, u in transport.calls] == [("10.0.0.21", "agent"), ("10.0.0.20", None), ("10.0.0.2", None)]
 
 
+def login_user(argv):
+    return argv[argv.index("-l") + 1]
+
+
 def test_ssh_transport_logs_in_as_the_given_user_or_its_default(tmp_path):
     transport = SshTransport(tmp_path / "key", tmp_path / "known_hosts", user="diag")
-    assert transport.argv("10.0.0.21", "memory", "agent")[-4:] == ["agent", "--", "10.0.0.21", "memory"]
-    assert transport.argv("10.0.0.20", "memory")[-4:] == ["diag", "--", "10.0.0.20", "memory"]
+    assert login_user(transport.argv("10.0.0.21", "memory", "agent")) == "agent"
+    assert login_user(transport.argv("10.0.0.20", "memory")) == "diag"
+
+
+def test_ssh_transport_ends_options_before_the_address_and_command(tmp_path):
+    argv = SshTransport(tmp_path / "key", tmp_path / "known_hosts").argv("10.0.0.21", "memory")
+    assert argv[-3:] == ["--", "10.0.0.21", "memory"]
 
 
 def test_plan_inventory_uses_the_target_write_user_or_the_default(tmp_path):

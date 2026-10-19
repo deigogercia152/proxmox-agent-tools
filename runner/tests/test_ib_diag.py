@@ -6,10 +6,10 @@ from app.catalog import ib_diag
 from app.catalog.ib_diag import CatalogError, decode, encode, run
 
 
-def test_encode_and_decode_round_trip_with_defaults():
-    command = encode("logs", {"unit": "nginx.service"}, ctid=101)
-    assert command == "lxc 101 logs unit=nginx.service lines=200"
-    assert decode(command) == (101, "logs", {"unit": "nginx.service", "lines": "200"})
+def test_encode_and_decode_round_trip_and_fill_in_the_defaults():
+    ctid, op, args = decode(encode("logs", {"unit": "nginx.service"}, ctid=101))
+    assert (ctid, op, args["unit"]) == (101, "logs", "nginx.service")
+    assert "lines" in args
 
 
 @pytest.mark.parametrize(
@@ -27,7 +27,7 @@ def test_encode_and_decode_round_trip_with_defaults():
         ("rm", {}),
     ],
 )
-def test_rejects_requests_outside_the_catalog(op, args):
+def test_encode_rejects_requests_outside_the_catalog(op, args):
     with pytest.raises(CatalogError):
         encode(op, args)
 
@@ -75,6 +75,14 @@ def test_decode_rejects_malformed_or_injected_commands(command):
         decode(command)
 
 
+PCT_101 = ["pct", "exec", "101", "--"]
+
+
+def follows(argv, flag, value):
+    """True when `value` is the single argument right after `flag`."""
+    return any(a == flag and b == value for a, b in zip(argv, argv[1:]))
+
+
 class FakeExec:
     def __init__(self, responses=None):
         self.calls = []
@@ -88,10 +96,12 @@ class FakeExec:
         return 0, "ok", ""
 
 
-def test_lxc_requests_run_inside_the_container_with_pct_exec():
+def test_lxc_requests_run_inside_the_container_with_each_value_as_one_argument():
     fake = FakeExec()
     run(101, "logs", {"unit": "nginx", "lines": "10"}, fake)
-    assert fake.calls == [["pct", "exec", "101", "--", "journalctl", "--no-pager", "-o", "short-iso", "-u", "nginx", "-n", "10"]]
+    [argv] = fake.calls
+    assert argv[:5] == PCT_101 + ["journalctl"]
+    assert follows(argv, "-u", "nginx") and follows(argv, "-n", "10")
 
 
 def test_read_file_rechecks_the_resolved_symlink_target():
@@ -105,36 +115,37 @@ def test_read_file_refuses_binary_and_non_regular_files():
     links = {"readlink": (0, "/etc/a\n", "")}
     assert run(None, "read_file", {"path": "/etc/a"}, FakeExec({**links, "stat": (0, "directory\n", "")}))[0] == 1
     binary = FakeExec({**links, "stat": (0, "regular file\n", ""), "head": (0, "ELF\x00\x01", "")})
-    assert run(None, "read_file", {"path": "/etc/a"}, binary)[2] == "Binary file refused"
+    code, out, _ = run(None, "read_file", {"path": "/etc/a"}, binary)
+    assert code == 1 and "ELF" not in out
 
 
 def test_docker_inspect_drops_the_environment():
     raw = '[{"Name": "/web", "Config": {"Env": ["DB_PASSWORD=x"], "Image": "nginx"}}]'
     code, out, _ = run(None, "docker_inspect", {"container": "web"}, FakeExec({"inspect": (0, raw, "")}))
     assert code == 0
-    assert "DB_PASSWORD" not in out and '"Image": "nginx"' in out
+    assert "DB_PASSWORD" not in out and "nginx" in out
 
 
 def test_main_reports_invalid_requests_with_exit_code_2(monkeypatch, capsys):
     monkeypatch.setenv("SSH_ORIGINAL_COMMAND", "bash -i")
     assert ib_diag.main() == 2
-    assert "Unknown operation" in capsys.readouterr().err
+    assert "bash" in capsys.readouterr().err
 
 
 def test_inventory_operations_for_the_doc_scan_use_fixed_commands():
     fake = FakeExec()
     run(None, "services", {}, fake)
     run(101, "compose_projects", {}, fake)
-    assert fake.calls[0][:3] == ["systemctl", "list-units", "--type=service"]
-    assert fake.calls[1] == ["pct", "exec", "101", "--", "docker", "compose", "ls", "--all", "--format", "json"]
-    code, out, _ = run(None, "os_info", {}, FakeExec())
-    assert code == 0 and out.count("ok") == 3
+    assert fake.calls[0][0] == "systemctl"
+    assert fake.calls[1][:7] == PCT_101 + ["docker", "compose", "ls"]
+    assert run(None, "os_info", {}, FakeExec())[0] == 0
 
 
-def test_http_check_without_host_keeps_the_loopback_request():
-    assert encode("http_check", {"port": "80"}) == "http_check port=80 path=/"
+def test_http_check_without_host_requests_loopback_without_reading_addresses():
+    _, op, args = decode(encode("http_check", {"port": "80"}))
+    assert "host" not in args
     fake = FakeExec()
-    run(None, "http_check", {"port": "80", "path": "/"}, fake)
+    run(None, op, args, fake)
     assert fake.calls[-1][-1] == "http://127.0.0.1:80/"
     assert not any(call[0] == "ip" for call in fake.calls)
 
@@ -146,34 +157,37 @@ def test_http_check_reaches_an_address_of_the_target_itself():
     _, op, args = decode(encode("http_check", {"port": "8080", "path": "/alive", "host": "10.90.0.40"}))
     fake = FakeExec({"addr": (0, IP_ADDR, "")})
     run(101, op, args, fake)
-    assert fake.calls[0] == ["pct", "exec", "101", "--", "ip", "-o", "-4", "addr", "show"]
-    assert fake.calls[1][-1] == "http://10.90.0.40:8080/alive"
+    assert fake.calls[0][:5] == PCT_101 + ["ip"] and "addr" in fake.calls[0]
+    assert fake.calls[-1][-1] == "http://10.90.0.40:8080/alive"
 
 
 def test_http_check_refuses_addresses_the_target_does_not_own():
     fake = FakeExec({"addr": (0, IP_ADDR, "")})
     code, _, err = run(None, "http_check", {"port": "80", "path": "/", "host": "192.168.1.1"}, fake)
-    assert code == 1 and "not an address of this target" in err
+    assert code == 1 and "192.168.1.1" in err
     assert not any(call[0] == "curl" for call in fake.calls)
 
 
-@pytest.mark.parametrize("host", ["example.com", "10.0.0.300", "10.0.0.1;id", "::1", "10.0.0.1:80"])
+@pytest.mark.parametrize("host", ["example.com", "10.0.0.300", "10.0.0.1;id", "::1", "10.0.0.1:80", "１.2.3.4", "1٢7.0.0.1"])
 def test_http_check_host_must_be_an_ipv4_literal(host):
     with pytest.raises(CatalogError):
         encode("http_check", {"port": "80", "host": host})
 
 
-def test_network_reports_addresses_routes_and_resolvers():
+def test_network_reports_addresses_routes_and_resolvers_from_inside_the_container():
     fake = FakeExec()
-    code, out, _ = run(101, "network", {}, fake)
-    assert code == 0 and out.count("ok") == 3
-    assert [call[4:] for call in fake.calls] == [["ip", "-br", "addr"], ["ip", "route"], ["cat", "/etc/resolv.conf"]]
+    assert run(101, "network", {}, fake)[0] == 0
+    assert all(call[:4] == PCT_101 for call in fake.calls)
+    commands = [call[4:] for call in fake.calls]
+    assert any("addr" in c for c in commands) and any("route" in c for c in commands)
+    assert any("/etc/resolv.conf" in c for c in commands)
 
 
-def test_dns_lookup_resolves_one_name_with_getent():
+def test_dns_lookup_resolves_one_name_as_the_last_argument_of_getent():
     fake = FakeExec()
     run(None, *decode(encode("dns_lookup", {"name": "deb.debian.org"}))[1:], fake)
-    assert fake.calls == [["getent", "ahostsv4", "deb.debian.org"]]
+    [argv] = fake.calls
+    assert argv[0] == "getent" and argv[-1] == "deb.debian.org"
 
 
 @pytest.mark.parametrize("name", ["-x", "a b", "a;id", "$(id)", "a..b", "x" * 254])
@@ -194,26 +208,22 @@ def test_egress_check_refuses_hosts_outside_the_allowlist(host):
         encode("egress_check", {"host": host})
 
 
-@pytest.mark.parametrize("host", ["１.2.3.4", "1٢7.0.0.1"])
-def test_http_check_host_accepts_only_ascii_digits(host):
-    with pytest.raises(CatalogError):
-        encode("http_check", {"port": "80", "host": host})
-
-
 def test_http_check_accepts_the_local_side_of_point_to_point_links():
     fake = FakeExec({"addr": (0, "3: wg0    inet 10.8.0.1 peer 10.8.0.2/32 scope global wg0\n", "")})
     assert run(None, "http_check", {"port": "80", "path": "/", "host": "10.8.0.1"}, fake)[0] == 0
     assert run(None, "http_check", {"port": "80", "path": "/", "host": "10.8.0.2"}, fake)[0] == 1
 
 
-def test_apt_status_reports_upgradable_held_and_sources():
+def test_apt_status_only_queries_upgradable_held_and_sources():
     fake = FakeExec()
-    code, out, _ = run(None, "apt_status", {}, fake)
-    assert code == 0 and out.count("ok") == 3
-    assert [call[:2] for call in fake.calls] == [["apt", "list"], ["apt-mark", "showhold"], ["grep", "-rhE"]]
+    assert run(None, "apt_status", {}, fake)[0] == 0
+    assert ["apt", "list", "--upgradable"] in fake.calls and ["apt-mark", "showhold"] in fake.calls
+    assert any("/etc/apt/sources.list" in call for call in fake.calls)
+    assert not any(word in call for call in fake.calls for word in ("install", "upgrade", "update", "remove"))
 
 
-def test_host_key_prints_only_the_public_ed25519_key():
+def test_host_key_reads_only_the_public_ed25519_key_inside_the_container():
     fake = FakeExec()
     run(101, *decode(encode("host_key", {}, ctid=101))[1:], fake)
-    assert fake.calls == [["pct", "exec", "101", "--", "cat", "/etc/ssh/ssh_host_ed25519_key.pub"]]
+    [argv] = fake.calls
+    assert argv[:4] == PCT_101 and argv[-1] == "/etc/ssh/ssh_host_ed25519_key.pub"

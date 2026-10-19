@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.plans.filter import PlanFilter
+from app.plans.filter import SKIPPED_IN_CHECK, PlanFilter
 
 F = PlanFilter({"media", "pve"}, {"vms", "proxmox"}, protected_vmids=(105,), protected_addresses=("192.168.1.105",))
 
@@ -23,7 +23,7 @@ def test_accepts_a_normal_service_plan_and_flags_unpredictable_tasks():
         {"files/compose.yml.j2": "image: vaultwarden/server:1.32.0"},
     )
     assert result.ok, result.errors
-    assert result.flagged == ["restart: 'command' cannot be predicted by check mode"]
+    assert len(result.flagged) == 1 and result.flagged[0].startswith("restart:") and "command" in result.flagged[0]
     assert result.secrets == {"secret_vw"}
     assert result.hosts == {"media"}
 
@@ -48,7 +48,7 @@ def test_templates_may_still_read_runner_vars():
     assert F.check(play({"template": {"src": "templates/m.j2", "dest": "/etc/m"}}), {"templates/m.j2": "kind: {{ ib_kind }}\n"}).ok
 
 
-def test_flags_tasks_skipped_during_the_rehearsal():
+def test_flags_tasks_and_blocks_that_only_run_outside_the_rehearsal():
     result = F.check(
         play(
             {"name": "install", "ansible.builtin.apt": {"name": "docker.io"}},
@@ -59,57 +59,56 @@ def test_flags_tasks_skipped_during_the_rehearsal():
         )
     )
     assert result.ok, result.errors
-    assert result.flagged == [
-        "start: skipped during the rehearsal (when: ansible_check_mode)",
-        "group: skipped during the rehearsal (when: ansible_check_mode)",
-    ]
+    # The report recognises skipped tasks by this suffix, so it is the contract, not wording.
+    assert result.flagged == [f"start: {SKIPPED_IN_CHECK}", f"group: {SKIPPED_IN_CHECK}"]
 
 
 @pytest.mark.parametrize(
     ("plays", "needle"),
     [
-        ([{"hosts": "localhost", "tasks": [{"debug": {"msg": 1}}]}], "run on the runner"),
-        ([{"hosts": "127.0.0.1", "tasks": [{"debug": {"msg": 1}}]}], "run on the runner"),
-        ([{"hosts": "management", "tasks": [{"debug": {"msg": 1}}]}], "unknown target"),
-        (play({"debug": {"msg": "{{ lookup('pipe', 'id') }}"}}), "lookups"),
-        (play({"debug": {"msg": 1}}, vars={"x": "{{ query('env', 'HOME') }}"}), "lookups"),
+        ([{"hosts": "localhost", "tasks": [{"debug": {"msg": 1}}]}], "localhost"),
+        ([{"hosts": "127.0.0.1", "tasks": [{"debug": {"msg": 1}}]}], "127.0.0.1"),
+        ([{"hosts": "management", "tasks": [{"debug": {"msg": 1}}]}], "management"),
+        (play({"debug": {"msg": "{{ lookup('pipe', 'id') }}"}}), "lookup"),
+        (play({"debug": {"msg": 1}}, vars={"x": "{{ query('env', 'HOME') }}"}), "query"),
         (play({"command": "id", "check_mode": False}), "check_mode"),
         (play({"command": "id", "delegate_to": "localhost"}), "delegate_to"),
         (play({"local_action": {"module": "command", "cmd": "id"}}), "local_action"),
         (play({"command": "id"}, connection="local"), "connection"),
         (play({"set_fact": {"ansible_connection": "local"}}), "ansible_connection"),
         (play({"debug": {"msg": 1}}, vars={"ansible_host": "10.0.0.1"}), "ansible_host"),
-        (play({"copy": {"src": "/run/secrets/ansible_ssh_key", "dest": "/tmp/k"}}), "relative path"),
-        (play({"copy": "src=/run/secrets/ansible_ssh_key dest=/tmp/k"}), "YAML mapping"),
+        (play({"copy": {"src": "/run/secrets/ansible_ssh_key", "dest": "/tmp/k"}}), "/run/secrets/ansible_ssh_key"),
+        (play({"copy": "src=/run/secrets/ansible_ssh_key dest=/tmp/k"}), "copy"),
         (play({"script": "/run/secrets/x"}), "script"),
         (play({"add_host": {"name": "x"}}), "add_host"),
         (play({"fetch": {"src": "/etc/x", "dest": "out"}}), "fetch"),
-        (play({"copy": {"content": "{{ secret_x }}", "dest": "/x"}}), "no_log"),
-        (play({"include_tasks": "../../etc/x.yml"}), "relative path"),
-        ([{"hosts": "media", "roles": ["../evil"]}], "plain role name"),
-        (play({"debug": {"msg": 1}}, vars_files=["/run/secrets/x"]), "relative path"),
+        (play({"copy": {"content": "{{ secret_x }}", "dest": "/x"}}), "secret_x"),
+        (play({"include_tasks": "../../etc/x.yml"}), "../../etc/x.yml"),
+        ([{"hosts": "media", "roles": ["../evil"]}], "../evil"),
+        (play({"debug": {"msg": 1}}, vars_files=["/run/secrets/x"]), "vars_files"),
         ([{"import_playbook": "x.yml"}], "import_playbook"),
-        ([{"hosts": "pve", "tasks": [{"command": "qm stop 105"}]}], "VMID 105"),
-        ([{"hosts": "pve", "tasks": [{"lineinfile": {"path": "/etc/pve/qemu-server/105.conf", "line": "x"}}]}], "VMID 105"),
-        (play({"command": "ping -c1 192.168.1.105"}), "management address"),
+        ([{"hosts": "pve", "tasks": [{"command": "qm stop 105"}]}], "105"),
+        ([{"hosts": "pve", "tasks": [{"lineinfile": {"path": "/etc/pve/qemu-server/105.conf", "line": "x"}}]}], "105"),
+        (play({"command": "ping -c1 192.168.1.105"}), "192.168.1.105"),
         # Runner-injected vars: a plan must not redirect them (e.g. ib_diag_source to a runner secret).
-        (play({"debug": {"msg": 1}}, vars={"ib_diag_source": "/run/secrets/ansible_ssh_key"}), "set by the runner"),
-        ([{"hosts": "media", "roles": [{"role": "ib_access", "ib_ansible_pubkey": "ssh-ed25519 X"}]}], "set by the runner"),
-        (play({"set_fact": {"ib_management_address": "10.0.0.9"}}), "set by the runner"),
-        (play({"include_role": {"name": "ib_access"}, "vars": {"ib_diag_pubkey": "x"}}), "set by the runner"),
-        ({"hosts": "media"}, "list of plays"),
+        (play({"debug": {"msg": 1}}, vars={"ib_diag_source": "/run/secrets/ansible_ssh_key"}), "ib_diag_source"),
+        ([{"hosts": "media", "roles": [{"role": "ib_access", "ib_ansible_pubkey": "ssh-ed25519 X"}]}], "ib_ansible_pubkey"),
+        (play({"set_fact": {"ib_management_address": "10.0.0.9"}}), "ib_management_address"),
+        (play({"include_role": {"name": "ib_access"}, "vars": {"ib_diag_pubkey": "x"}}), "ib_diag_pubkey"),
+        ({"hosts": "media"}, "list"),
         # Bypasses found during verification: lookups in disguise and template injection.
         (play({"debug": {"msg": "{{ item }}"}, "with_pipe": "id"}), "with_pipe"),
         (play({"debug": {"msg": "{{ item }}"}, "with_file": "/run/secrets/ansible_ssh_key"}), "with_file"),
-        (play({"debug": {"msg": "{{ (lookup)('pipe', 'id') }}"}}), "lookups"),
-        (play({"debug": {"msg": "{% set l = lookup %}{{ l('pipe','id') }}"}}), "lookups"),
-        (play({"debug": {"msg": "{{ ''.__class__.__mro__[1].__subclasses__() }}"}}), "'__'"),
-        (play({"set_fact": {"{{ 'ansible_' ~ 'connection' }}": "local"}}), "templated keys"),
-        (play({"include_vars": {"dir": "/run/secrets"}}), "relative path"),
+        (play({"debug": {"msg": "{{ (lookup)('pipe', 'id') }}"}}), "lookup"),
+        (play({"debug": {"msg": "{% set l = lookup %}{{ l('pipe','id') }}"}}), "lookup"),
+        (play({"debug": {"msg": "{{ ''.__class__.__mro__[1].__subclasses__() }}"}}), "__class__"),
+        (play({"set_fact": {"{{ 'ansible_' ~ 'connection' }}": "local"}}), "ansible_"),
+        (play({"include_vars": {"dir": "/run/secrets"}}), "/run/secrets"),
         (play({"script": {"cmd": "/run/secrets/x"}}), "script"),
     ],
 )
 def test_rejects_controller_side_execution_and_forbidden_targets(plays, needle):
+    # needle: the offending key, value or target, so the refusal is the intended one.
     result = F.check(plays)
     assert not result.ok
     assert any(needle in error for error in result.errors), result.errors

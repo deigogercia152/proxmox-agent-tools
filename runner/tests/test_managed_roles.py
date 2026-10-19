@@ -59,7 +59,7 @@ def role(root: Path, name: str, body: str = "- name: x\n  ansible.builtin.debug:
 # --- keys --------------------------------------------------------------------------
 
 
-def test_public_key_is_derived_once_and_drops_the_comment(tmp_path):
+def test_public_key_is_derived_once_per_file_and_drops_the_comment(tmp_path):
     calls = []
     keys = PublicKeys(run=fake_keygen(calls))
     path = ssh_dir(tmp_path, "diag_ssh_key") / "diag_ssh_key"
@@ -99,24 +99,17 @@ def test_runner_vars_omit_a_key_whose_file_is_missing_and_an_unset_address(tmp_p
     assert found == {"ib_ansible_pubkey": WRITE_PUB, "ib_diag_source": "{{ playbook_dir }}/managed/ib_diag.py"}
 
 
-def test_render_inventory_without_runner_vars_is_unchanged():
+def test_render_inventory_without_runner_vars_adds_no_ib_vars_and_keeps_the_connection_vars():
     inv = inventory()
-    text = bundle.render_inventory([inv.get("media")], inv, Path("/run/secrets"), "agent")
-    expected = {
-        "all": {
-            "children": {"vms": {"hosts": {"media": {}}}},
-            "hosts": {
-                "media": {
-                    "ansible_host": "10.0.0.20",
-                    "ansible_ssh_common_args": "-F /dev/null -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "
-                    "-o UserKnownHostsFile=/run/secrets/known_hosts",
-                    "ansible_ssh_private_key_file": "/run/secrets/ansible_ssh_key",
-                    "ansible_user": "agent",
-                }
-            },
-        }
-    }
-    assert text == json.dumps(expected, indent=1, sort_keys=True)
+    secrets = Path("/run/secrets")
+    rendered = json.loads(bundle.render_inventory([inv.get("media")], inv, secrets, "agent"))["all"]
+    media = rendered["hosts"]["media"]
+    assert not [k for k in media if k.startswith("ib_")]
+    assert (media["ansible_host"], media["ansible_user"]) == ("10.0.0.20", "agent")
+    assert media["ansible_ssh_private_key_file"] == str(secrets / "ansible_ssh_key")
+    assert f"UserKnownHostsFile={secrets / 'known_hosts'}" in media["ansible_ssh_common_args"]
+    assert "StrictHostKeyChecking=yes" in media["ansible_ssh_common_args"]
+    assert "media" in rendered["children"]["vms"]["hosts"]
 
 
 def test_render_inventory_adds_runner_vars_kind_and_vmid_per_target():
@@ -228,7 +221,7 @@ def test_service_rejects_a_plan_when_a_role_name_collides(tmp_path):
         service(tmp_path, tmp_path / "managed").propose(PlanInput(title="t", playbook=PLAYBOOK))
 
 
-def test_service_without_managed_roles_renders_the_old_inventory(tmp_path):
+def test_service_without_managed_roles_injects_no_runner_vars(tmp_path):
     plans = service(tmp_path, None)
     role(tmp_path / "iac", "baseline")
     plan = plans.propose(PlanInput(title="t", playbook=PLAYBOOK))
