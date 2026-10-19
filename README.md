@@ -21,6 +21,8 @@ tools-server ──read key──▶ runner /catalog     closed list of diagnost
 5. Changes to machines go through Ansible plans you approve on their real rehearsal: [docs/plans.md](docs/plans.md).
 6. New guests: clone a cloud-init template and enroll it from the chat: [docs/new-guest.md](docs/new-guest.md).
 
+Run every test suite with `scripts/test-all.sh` (Linux) or `.\scripts\test-all.ps1` (Windows); extra arguments go to pytest.
+
 ## Repository layout
 
 | Path | What it is |
