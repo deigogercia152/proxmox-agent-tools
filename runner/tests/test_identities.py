@@ -113,3 +113,10 @@ def test_ssh_lxcs_need_an_address_and_a_known_connection(vars_):
     data["all"]["children"]["lxcs"]["hosts"]["proxy"] = {"ib_vmid": 1002, **vars_}
     with pytest.raises(InventoryError):
         parse_inventory(data)
+
+
+def test_ssh_trusts_the_bootstrap_and_the_enrolled_known_hosts(tmp_path):
+    transport = SshTransport(tmp_path / "key", tmp_path / "known_hosts", extra_known_hosts=(tmp_path / "iac_known",))
+    argv = transport.argv("10.0.0.21", "memory")
+    assert f"UserKnownHostsFile={tmp_path / 'known_hosts'} {tmp_path / 'iac_known'}" in argv
+    assert f"UserKnownHostsFile={tmp_path / 'known_hosts'}" in SshTransport(tmp_path / "key", tmp_path / "known_hosts").argv("a", "b")

@@ -25,6 +25,8 @@ class SshTransport:
     known_hosts: Path
     user: str = "diag"
     timeout: int = 60
+    # iac/known_hosts: host keys of guests enrolled from the chat, next to the bootstrap's file.
+    extra_known_hosts: tuple[Path, ...] = ()
 
     def argv(self, address: str, command: str, user: str | None = None) -> list[str]:
         return [
@@ -34,7 +36,7 @@ class SshTransport:
             "-o", "IdentitiesOnly=yes",
             "-o", "BatchMode=yes",
             "-o", "StrictHostKeyChecking=yes",
-            "-o", f"UserKnownHostsFile={self.known_hosts}",
+            "-o", f"UserKnownHostsFile={' '.join(str(p) for p in (self.known_hosts, *self.extra_known_hosts))}",
             "-o", "ConnectTimeout=10",
             "-o", "ForwardAgent=no",
             "-o", "ClearAllForwardings=yes",

@@ -146,6 +146,7 @@ OPS: dict[str, Op] = {
     "services": Op("Running systemd services.", {}, {}),
     "compose_projects": Op("Docker Compose projects and their config files.", {}, {}),
     "os_info": Op("OS release, kernel and uptime.", {}, {}),
+    "host_key": Op("The public ed25519 SSH host key (for enrollment; never a private key).", {}, {}),
     "apt_status": Op("Upgradable and held packages, and the APT sources (as of the last apt update).", {}, {}),
     "network": Op("Interface addresses, routes and DNS resolvers.", {}, {}),
     "dns_lookup": Op("Resolve a hostname with the target's resolvers.", {"name": HOSTNAME}, {}),
@@ -289,6 +290,8 @@ def run(ctid: int | None, op: str, a: dict[str, str], exec_fn: Exec = _exec) -> 
             code, out, err = sh(*argv)
             parts.append(out if code == 0 else f"[{' '.join(argv)}: {err.strip()}]")
         return 0, "\n".join(parts), ""
+    if op == "host_key":
+        return sh("cat", "/etc/ssh/ssh_host_ed25519_key.pub")
     if op == "apt_status":
         parts = []
         for argv in (

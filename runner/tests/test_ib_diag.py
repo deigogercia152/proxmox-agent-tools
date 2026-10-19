@@ -211,3 +211,9 @@ def test_apt_status_reports_upgradable_held_and_sources():
     code, out, _ = run(None, "apt_status", {}, fake)
     assert code == 0 and out.count("ok") == 3
     assert [call[:2] for call in fake.calls] == [["apt", "list"], ["apt-mark", "showhold"], ["grep", "-rhE"]]
+
+
+def test_host_key_prints_only_the_public_ed25519_key():
+    fake = FakeExec()
+    run(101, *decode(encode("host_key", {}, ctid=101))[1:], fake)
+    assert fake.calls == [["pct", "exec", "101", "--", "cat", "/etc/ssh/ssh_host_ed25519_key.pub"]]

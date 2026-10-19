@@ -17,11 +17,14 @@ target, whatever the inventory says.
 from __future__ import annotations
 
 import re
+import copy
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 KINDS = ("host", "vm", "lxc")
+ENROLLED_FILE = "enrolled.yml"
 # ib_read_user / ib_write_user: plain Unix names only, they end up in ssh and Ansible arguments.
 _USER = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 
@@ -116,6 +119,29 @@ def parse_inventory(data: dict[str, Any]) -> dict[str, Target]:
     return targets
 
 
+def _host_names(group: dict[str, Any] | None) -> set[str]:
+    group = group or {}
+    names = set(group.get("hosts") or {})
+    for child in (group.get("children") or {}).values():
+        names |= _host_names(child)
+    return names
+
+
+def merge_enrolled(main: dict[str, Any], enrolled: dict[str, Any] | None) -> dict[str, Any]:
+    """Add the runner-owned enrolled.yml to the user's inventory. A name in both is an error, never an override."""
+    if not enrolled:
+        return main
+    merged = copy.deepcopy(main)
+    clash = _host_names(merged.get("all")) & _host_names(enrolled.get("all"))
+    if clash:
+        raise InventoryError(f"Defined in both inventory.yml and enrolled.yml: {', '.join(sorted(clash))}")
+    children = merged.setdefault("all", {}).setdefault("children", {})
+    for name, group in ((enrolled.get("all") or {}).get("children") or {}).items():
+        hosts = children.setdefault(name, {}).setdefault("hosts", {}) or {}
+        children[name]["hosts"] = {**hosts, **(group.get("hosts") or {})}
+    return merged
+
+
 class Inventory:
     def __init__(
         self,
@@ -133,7 +159,12 @@ class Inventory:
 
         if not path.is_file():
             raise InventoryError(f"Inventory not found: {path}")
-        return cls(parse_inventory(yaml.safe_load(path.read_text(encoding="utf-8"))), protected_vmids, protected_addresses)
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        # Guests enrolled from the chat live in a file the runner owns, next to the user's inventory.
+        enrolled = path.parent / ENROLLED_FILE
+        if enrolled.is_file():
+            data = merge_enrolled(data, json.loads(enrolled.read_text(encoding="utf-8")))
+        return cls(parse_inventory(data), protected_vmids, protected_addresses)
 
     def is_protected(self, t: Target) -> bool:
         return (t.vmid is not None and t.vmid in self._protected_vmids) or (
