@@ -1,6 +1,6 @@
 # ADR 0002: Manage the whole server in natural language, with the terminal as an option
 
-- Status: Proposed
+- Status: Accepted. Phases 1 to 3 are implemented; phase 4 has apt diagnostics and snapshot retention, while campaigns and follow-ups are still design only.
 - Date: 2026-10-19
 - Amends: [ADR 0001](0001-ansible-runner.md) (target identities, LXC access, how guests are created, how plans accumulate)
 

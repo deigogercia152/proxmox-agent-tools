@@ -24,7 +24,7 @@ Each step is a separate plan or edit. Do the next step only after the previous o
            ib_identity: agent
    ```
 
-2. **Switch the runner for that target.** In `iac/inventory.yml`, set both users on the target:
+2. **Switch the runner for that target.** For a guest enrolled from the chat, run `enroll_guest` again with `read_user: agent` and `write_user: agent`. For a machine you listed yourself, set both users in `iac/inventory.yml`:
 
    ```yaml
    media:

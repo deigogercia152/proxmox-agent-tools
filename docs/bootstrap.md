@@ -104,4 +104,4 @@ Add `-e ib_identity=agent` to create a single `agent` user that holds both runne
 3. Run the bootstrap with `--limit <name>`. Its host key is added to `secrets/known_hosts` and the other entries are kept.
 4. Restart the runner, and clean up as described in [After the bootstrap](#after-the-bootstrap).
 
-[ADR 0002](adr/0002-natural-language-management.md) replaces these steps with guests cloned from a cloud-init template and enrolled from the chat. Until that ships, this manual path is the only one.
+For guests created by the runner there is a path with no terminal: clone a cloud-init template and enroll it from the chat ([new-guest.md](new-guest.md)). This manual path remains for machines installed by hand.
