@@ -43,3 +43,11 @@ An example for step 3:
 | `iac/known_hosts` | Their host keys, trusted next to `secrets/known_hosts`. |
 
 To run the manual bootstrap or `ansible-playbook` on an enrolled guest, pass both inventories: `-i iac/inventory.yml -i iac/enrolled.yml`. Machines you added to `iac/inventory.yml` yourself stay yours: `enroll_guest` refuses them.
+
+## Known limits
+
+- If `resize` or the cloud-init config fails after the clone, the VM stays in the pool half-configured. Use a `disk_gb` at least as large as the template disk.
+- Until `ib_access` runs, the `agent` user of a clone accepts the runner write key from any address: cloud-init cannot set `from=`. Apply step 3 right after enrolling.
+- The runner injects the first `MANAGEMENT_ADDRESSES` entry as `ib_management_address`. Keep it equal to the inventory value, or re-applying `ib_access` rewrites `from=` and locks the runner out.
+- `baseline` refuses LXCs reached through the host (`pct`): they always connect as root.
+- Re-enrolling a guest at a new address leaves its old `known_hosts` line behind.
