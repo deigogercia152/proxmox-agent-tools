@@ -3,6 +3,7 @@
 - Status: Proposed
 - Date: 2026-10-14
 - Supersedes: the "typed executor primitive per write action" model and the "never SSH" principle
+- Amended by: [ADR 0002](0002-natural-language-management.md) (identities, LXC access, guest creation, roles)
 
 ## Decision
 
