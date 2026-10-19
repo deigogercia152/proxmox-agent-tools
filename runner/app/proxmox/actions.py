@@ -188,6 +188,10 @@ class ActionService:
             "pool": self._policy.pool,
             "start": int(req.start),
         }
+        key = self._ssh_public_key().strip() if self._ssh_public_key else ""
+        if key:
+            # root's key, so the container can be enrolled over its own SSH (ib_connection: ssh).
+            params["ssh-public-keys"] = key
         return self._run("create_lxc", params, req.dry_run, lambda: self._writer.create_lxc(self._policy.node, params))
 
     def create_vm(self, req: CreateVm) -> dict[str, Any]:

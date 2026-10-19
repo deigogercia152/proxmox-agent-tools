@@ -121,6 +121,18 @@ def test_create_lxc_uses_allowlisted_values_and_ai_pool(env):
     assert params["net0"] == "name=eth0,bridge=vmbr1,ip=dhcp"
 
 
+def test_create_lxc_injects_the_runner_write_key_for_ssh_enrollment(env):
+    client, writer = env
+    client.post("/proxmox/lxc", json=LXC, headers=AUTH)
+    assert writer.calls[0][2]["ssh-public-keys"] == RUNNER_KEY
+
+
+def test_create_lxc_without_a_runner_key_keeps_the_previous_params(tmp_path):
+    writer = FakeWriter()
+    _client(tmp_path, writer, ssh_public_key=None).post("/proxmox/lxc", json=LXC, headers=AUTH)
+    assert "ssh-public-keys" not in writer.calls[0][2]
+
+
 def test_dry_run_returns_plan_without_calling_proxmox(env):
     client, writer = env
     body = client.post("/proxmox/lxc", json={**LXC, "dry_run": True}, headers=AUTH).json()
