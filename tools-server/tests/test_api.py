@@ -242,3 +242,22 @@ def test_scan_target_gathers_every_section_and_reports_failures_in_place(tmp_pat
     assert host["sections"]["zpool_status"] == "ok"
     assert host["sections"]["docker_ps"] == {"error": "docker is not installed on this target"}
     assert client.get("/tools/scan_target", params={"target": "nope"}, headers=AUTH).status_code == 404
+
+
+class FakeRegistry:
+    def tags(self, image, match, limit):
+        return {"image": image, "tags": [{"tag": "1.35.2"}], "match": match, "limit": limit}
+
+    def digest(self, image, tag):
+        from app.registry.reader import RegistryError
+
+        raise RegistryError(404, f"{image}:{tag} does not exist")
+
+
+def test_image_tools_return_registry_data_and_404_for_missing_tags(tmp_path):
+    client = TestClient(create_app(_settings(tmp_path), reader=FakeReader(), registry=FakeRegistry()))
+    tags = client.get("/tools/image_tags", params={"image": "vaultwarden/server", "match": "1.35"}, headers=AUTH)
+    assert tags.status_code == 200 and tags.json()["tags"] == [{"tag": "1.35.2"}]
+    missing = client.get("/tools/image_digest", params={"image": "vaultwarden/server", "tag": "9.9"}, headers=AUTH)
+    assert missing.status_code == 404 and "does not exist" in missing.json()["detail"]
+    assert client.get("/tools/image_tags", params={"image": "nginx"}).status_code == 401

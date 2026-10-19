@@ -14,6 +14,8 @@ from .diagnostics import router as diagnostics_router
 from .diagnostics.client import Diagnostics, RunnerDiagnostics
 from .proxmox import router as proxmox_router
 from .proxmox.reader import ProxmoxApiReader, ProxmoxReader
+from .registry import router as registry_router
+from .registry.reader import RegistryReader
 from .vault import router as vault_router
 
 
@@ -21,6 +23,7 @@ def create_app(
     settings: Settings | None = None,
     reader: ProxmoxReader | None = None,
     diagnostics: Diagnostics | None = None,
+    registry: RegistryReader | None = None,
 ) -> FastAPI:
     settings = settings or load_settings()
     if reader is None and settings.pve_host:
@@ -30,11 +33,12 @@ def create_app(
 
     app = FastAPI(
         title="Infra-Brain Read Tools",
-        description="Read-only tools: guidelines, Home Lab docs, Proxmox state and machine diagnostics.",
+        description="Read-only tools: guidelines, Home Lab docs, Proxmox state, machine diagnostics and image tags.",
         version="2.0.0",
         dependencies=[Depends(bearer_key_guard(settings.api_key))],
     )
     app.include_router(vault_router.build_router(settings))
     app.include_router(proxmox_router.build_router(reader))
     app.include_router(diagnostics_router.build_router(diagnostics))
+    app.include_router(registry_router.build_router(registry or RegistryReader()))
     return app

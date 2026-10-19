@@ -325,7 +325,8 @@ class Tools:
         Propose an Ansible playbook. The runner rehearses it (--check --diff) and the full rehearsal report is
         attached to your reply for the user to read. Nothing is applied here: when the user says to apply it,
         call apply_plan with the returned id. Never call apply_plan on your own initiative.
-        Investigate first with the read tools and follow read_guidelines. Write the documentation note
+        Investigate first with the read tools and follow read_guidelines. Pin container images only to a tag
+        confirmed with image_tags/image_digest, never to a version from memory. Write the documentation note
         for the change in the same plan. Never put secret values in the plan: reference
         {{ secret_<name> }} (the runner generates and encrypts it) on tasks with no_log: true and diff: false.
         Not allowed: lookups, local_action, delegate_to the runner, connection/ansible_* variables,
