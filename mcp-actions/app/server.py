@@ -1,0 +1,734 @@
+"""MCP tools for Claude Code: the write actions of openwebui/infra_brain_actions.py.
+
+Human approval is the Claude Code permission prompt. Claude Code settings allow every preview_* and read
+tool and ask for every executing tool, so each guarded action is split in two:
+
+- preview_<action>(args): the runner dry run; returns the runner-validated plan and a single-use token.
+- <action>(args, token): runs only with an unexpired token issued for exactly these arguments, after a
+  fresh dry run still yields the previewed plan. A create executes the VMID shown in the preview.
+
+Plans need no token: apply_plan and rollback_plan take the hash the runner rendered with the report.
+"""
+
+import asyncio
+import hmac
+import json
+import re
+import time
+from typing import Any, Optional
+
+from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
+
+from app.config import Settings
+from app.runner import RunnerClient
+from app.tokens import TokenStore, canonical
+
+PLAN_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+READ = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
+WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False)
+
+INSTRUCTIONS = (
+    "Write actions on the home lab through the Infra-Brain runner. Every guarded action is two calls: "
+    "preview_<action> returns the plan validated by the runner and a token; show that plan to the user, "
+    "then call <action> with exactly the same arguments plus the token. The user approves that call in the "
+    "Claude Code permission prompt. Plans: propose_plan rehearses, show its report, and call apply_plan with "
+    "its id and hash only when the user asks to apply it."
+)
+
+
+def _dumps(data: dict) -> str:
+    return json.dumps(data, ensure_ascii=False)
+
+
+def _refuse(error: str, **extra: Any) -> str:
+    return _dumps({"ok": False, **extra, "error": error})
+
+
+def _result(status: int, payload: Any) -> str:
+    if status >= 400:
+        detail = payload.get("detail", payload) if isinstance(payload, dict) else payload
+        return _dumps({"ok": False, "status": status, "error": detail})
+    return _dumps({"ok": True, **(payload if isinstance(payload, dict) else {"result": payload})})
+
+
+def _plan_summary(plan: dict) -> dict:
+    """Status and per-task outcome, never the secret values."""
+    keep = ("id", "status", "tier", "phase", "targets", "error", "health", "doc_result", "recorded")
+    summary = {k: plan[k] for k in keep if k in plan}
+    run = plan.get("apply") or plan.get("check") or {}
+    summary["tasks"] = [
+        {k: t[k] for k in ("host", "task", "module", "status", "message") if k in t} for t in run.get("tasks", [])
+    ]
+    return {"ok": plan.get("status") in ("applied", "checked"), **summary}
+
+
+def _same_hash(given: str, expected: Any) -> bool:
+    return isinstance(expected, str) and bool(expected) and hmac.compare_digest(given.encode(), expected.encode())
+
+
+# --- Request bodies: one builder per action, shared by preview and execute ----------------------------
+
+
+def _lxc(hostname, template, storage, bridge, cores, memory_mb, disk_gb, ip, gateway, start) -> tuple[str, dict]:
+    body = {
+        "hostname": hostname,
+        "template": template,
+        "storage": storage,
+        "bridge": bridge,
+        "cores": cores,
+        "memory_mb": memory_mb,
+        "disk_gb": disk_gb,
+        "ip": ip,
+        "gateway": gateway or None,
+        "start": start,
+    }
+    return "/proxmox/lxc", body
+
+
+def _vm(name, iso, storage, bridge, cores, memory_mb, disk_gb, template, ip, gateway) -> tuple[str, dict]:
+    body: dict = {
+        "name": name,
+        "iso": iso,
+        "storage": storage,
+        "bridge": bridge,
+        "cores": cores,
+        "memory_mb": memory_mb,
+        "disk_gb": disk_gb,
+    }
+    if template:
+        # Only the template fields are sent, so the ISO request stays exactly as before.
+        body = {**body, "iso": iso or None, "template": int(template), "ip": ip or "dhcp", "gateway": gateway or None}
+    return "/proxmox/vm", body
+
+
+def _options(vmid, onboot, detach_iso, delete_nic, cores, memory_mb) -> tuple[str, dict]:
+    body: dict = {}
+    if onboot is not None:
+        body["onboot"] = onboot
+    if detach_iso:
+        body["detach_iso"] = True
+    if delete_nic:
+        body["delete_nic"] = delete_nic
+    if cores:
+        body["cores"] = cores
+    if memory_mb:
+        body["memory_mb"] = memory_mb
+    return f"/proxmox/guests/{int(vmid)}/options", body
+
+
+def _enroll(name, vmid, address, groups, read_user, write_user) -> tuple[str, dict]:
+    body: dict = {"name": name, "vmid": int(vmid)}
+    if address:
+        body["address"] = address
+    if groups:
+        body["groups"] = [g.strip() for g in groups.split(",") if g.strip()]
+    if read_user:
+        body["read_user"] = read_user
+    if write_user:
+        body["write_user"] = write_user
+    return "/enroll", body
+
+
+def _power(vmid, action) -> tuple[str, dict]:
+    return f"/proxmox/guests/{int(vmid)}/power", {"action": action}
+
+
+class Actions:
+    """The tool logic, ported from the Open WebUI tool with the dialog replaced by preview tokens."""
+
+    def __init__(self, settings: Settings, runner: RunnerClient, tokens: TokenStore, sleep=asyncio.sleep):
+        self.settings = settings
+        self.runner = runner
+        self.tokens = tokens
+        self.sleep = sleep
+
+    # --- Guarded Proxmox actions -------------------------------------------------------------------
+
+    async def preview_action(self, action: str, path: str, body: dict) -> str:
+        status, preview = await self.runner.call("POST", path, {**body, "dry_run": True})
+        if status >= 400:
+            return _result(status, preview)
+        plan = preview.get("plan", {})
+        token = self.tokens.issue(canonical(action, path, body), plan)
+        return _dumps(
+            {
+                "ok": True,
+                "plan": plan,
+                "token": token,
+                "expires_in_seconds": int(self.tokens.ttl_seconds),
+                "next": (
+                    "Show this plan to the user. If they want it, call "
+                    f"{action} with exactly the same arguments plus this token; "
+                    "the user approves that call in the Claude Code permission prompt."
+                ),
+            }
+        )
+
+    async def execute_action(self, action: str, path: str, body: dict, token: str) -> str:
+        approved, error = self.tokens.consume(token, canonical(action, path, body))
+        if approved is None:
+            return _refuse(error)
+        # The plan the user approved is the one previewed: refuse if the runner would now do something else.
+        status, preview = await self.runner.call("POST", path, {**body, "dry_run": True})
+        if status >= 400:
+            return _result(status, preview)
+        if preview.get("plan") != approved.result:
+            return _refuse(
+                "The plan changed since the preview, nothing was executed. Preview again and show the new plan.",
+                plan=preview.get("plan"),
+            )
+        request = {**body, "dry_run": False}
+        # Pin the VMID a create picked (guest actions carry it in the path).
+        if isinstance(approved.result, dict) and "vmid" in approved.result and "/guests/" not in path:
+            request["vmid"] = approved.result["vmid"]
+        return _result(*await self.runner.call("POST", path, request))
+
+    # --- Doc notes ------------------------------------------------------------------------------------
+
+    @staticmethod
+    def doc_body(note: str, content: str, expected_sha256: str) -> dict:
+        body = {"note": note, "content": content}
+        if expected_sha256:
+            body["expected_sha256"] = expected_sha256
+        return body
+
+    @staticmethod
+    def _diff_view(preview: dict) -> dict:
+        return {k: preview.get(k) for k in ("file", "diff", "needs_diff_confirmation")}
+
+    async def preview_doc_note(self, note: str, content: str, expected_sha256: str) -> str:
+        body = self.doc_body(note, content, expected_sha256)
+        # The runner validates the path and content and computes the real diff.
+        status, preview = await self.runner.call("POST", "/docs/preview", {"note": note, "content": content})
+        if status >= 400:
+            return _result(status, preview)
+        action = "update_doc_note" if expected_sha256 else "create_doc_note"
+        token = self.tokens.issue(canonical(action, "/docs/notes", body), self._diff_view(preview))
+        guidelines = bool(preview.get("needs_diff_confirmation"))
+        return _dumps(
+            {
+                "ok": True,
+                "file": preview.get("file"),
+                "diff": preview.get("diff", ""),
+                "guidelines": guidelines,
+                "token": token,
+                "expires_in_seconds": int(self.tokens.ttl_seconds),
+                "next": (
+                    ("This changes a best-practices note: show the user the WHOLE diff. " if guidelines else "")
+                    + f"To write it, call {action} with the same arguments plus this token; "
+                    "the user approves that call in the Claude Code permission prompt."
+                ),
+            }
+        )
+
+    async def write_doc_note(self, action: str, method: str, body: dict, token: str) -> str:
+        approved, error = self.tokens.consume(token, canonical(action, "/docs/notes", body))
+        if approved is None:
+            return _refuse(error)
+        status, preview = await self.runner.call(
+            "POST", "/docs/preview", {"note": body["note"], "content": body["content"]}
+        )
+        if status >= 400:
+            return _result(status, preview)
+        if self._diff_view(preview) != approved.result:
+            return _refuse("The note changed since the preview, nothing was written. Preview again.")
+        chat_id = self.settings.chat_id
+        if preview.get("needs_diff_confirmation"):
+            # Guidelines steer the assistant itself: the approved call carries the diff approval.
+            body = {**body, "confirmed": True}
+        else:
+            status, grant = await self.runner.call(
+                "POST", "/docs/grants", {"chat_id": chat_id, "hours": self.settings.doc_grant_hours}
+            )
+            if status >= 400:
+                return _result(status, grant)
+        return _result(*await self.runner.call(method, "/docs/notes", {**body, "chat_id": chat_id}))
+
+    # --- Plans ----------------------------------------------------------------------------------------
+
+    async def propose_plan(self, body: dict) -> str:
+        status, plan = await self.runner.call("POST", "/plans", body, self.settings.plan_check_timeout_seconds)
+        if status >= 400:
+            return _result(status, plan)
+        summary = _plan_summary(plan)
+        if plan.get("status") != "checked":
+            return _dumps(summary)
+        return _dumps(
+            {
+                **summary,
+                "report": plan.get("dialog", ""),
+                "hash": plan.get("hash"),
+                "next": (
+                    f"Show the user the full rehearsal report of plan {plan.get('id')} as it is. Call apply_plan "
+                    "with this id and hash only when the user asks to apply it; never on your own initiative."
+                ),
+            }
+        )
+
+    async def get_plan(self, plan_id: str) -> str:
+        status, plan = await self.runner.call("GET", f"/plans/{plan_id}")
+        if status >= 400:
+            return _result(status, plan)
+        plan.pop("confirm", None)
+        report = plan.pop("dialog", None)
+        if plan.get("status") != "checked":
+            plan.pop("hash", None)
+        if report:
+            plan["report"] = report
+        return _dumps({"ok": True, **plan})
+
+    async def apply_plan(self, plan_id: str, plan_hash: str) -> str:
+        status, plan = await self.runner.call("GET", f"/plans/{plan_id}")
+        if status >= 400:
+            return _result(status, plan)
+        if plan.get("status") != "checked":
+            return _refuse("Only a rehearsed (checked) plan can be applied.", id=plan_id, status=plan.get("status"))
+        if not _same_hash(plan_hash, plan.get("hash")):
+            return _refuse(
+                "The hash does not match the rehearsed plan. Call get_plan, show the report and use its hash.",
+                id=plan_id,
+                status=plan.get("status"),
+            )
+        # The runner applies only the bundle whose hash the user approved.
+        status, started = await self.runner.call("POST", f"/plans/{plan_id}/approve", {"hash": plan["hash"]})
+        if status >= 400:
+            return _result(status, started)
+        return await self._wait_for_apply(plan_id)
+
+    async def _wait_for_apply(self, plan_id: str) -> str:
+        deadline = time.monotonic() + self.settings.plan_apply_timeout_seconds
+        while time.monotonic() < deadline:
+            status, plan = await self.runner.call("GET", f"/plans/{plan_id}")
+            if status >= 400:
+                return _result(status, plan)
+            if plan.get("status") != "applying":
+                return _dumps(_plan_summary(plan))
+            await self.sleep(self.settings.plan_poll_seconds)
+        return _refuse("Still running; check get_plan later.", id=plan_id, status="applying")
+
+    async def preview_rollback(self, plan_id: str) -> str:
+        status, preview = await self.runner.call("GET", f"/plans/{plan_id}/rollback")
+        if status >= 400:
+            return _result(status, preview)
+        return _dumps(
+            {
+                "ok": True,
+                "id": plan_id,
+                "report": preview.get("dialog", ""),
+                "hash": preview.get("hash"),
+                "next": (
+                    "Show the user this list of snapshots. Call rollback_plan with this id and hash only when "
+                    "the user asks to roll back."
+                ),
+            }
+        )
+
+    async def rollback_plan(self, plan_id: str, plan_hash: str) -> str:
+        status, preview = await self.runner.call("GET", f"/plans/{plan_id}/rollback")
+        if status >= 400:
+            return _result(status, preview)
+        if not _same_hash(plan_hash, preview.get("hash")):
+            return _refuse("The hash does not match the current rollback. Call preview_rollback_plan again.")
+        status, plan = await self.runner.call(
+            "POST", f"/plans/{plan_id}/rollback", {"hash": preview["hash"]}, self.settings.plan_apply_timeout_seconds
+        )
+        if status >= 400:
+            return _result(status, plan)
+        return _dumps({"ok": plan.get("status") == "rolled_back", "status": plan.get("status"), "rollback": plan.get("rollback")})
+
+
+def _bad_plan_id(plan_id: str) -> Optional[str]:
+    if PLAN_ID.fullmatch(plan_id or ""):
+        return None
+    return _refuse("Invalid plan id.")
+
+
+def build_server(settings: Settings, runner: RunnerClient, tokens: TokenStore, sleep=asyncio.sleep) -> MCPServer:
+    actions = Actions(settings, runner, tokens, sleep)
+    mcp = MCPServer("infra-brain-actions", instructions=INSTRUCTIONS)
+
+    def tool(annotations: ToolAnnotations):
+        return mcp.tool(annotations=annotations, structured_output=False)
+
+    # --- Reads -----------------------------------------------------------------------------------------
+
+    @tool(READ)
+    async def get_proxmox_policy() -> str:
+        """
+        Return what may be created: pool, node, allowed LXC templates, VM templates, ISOs, storages, bridges
+        and size limits. Call it before previewing a create_lxc, create_vm or set_guest_options.
+        """
+        return _result(*await runner.call("GET", "/proxmox/policy"))
+
+    # --- create_lxc ------------------------------------------------------------------------------------
+
+    @tool(READ)
+    async def preview_create_lxc(
+        hostname: str,
+        template: str,
+        storage: str,
+        bridge: str,
+        cores: int = 1,
+        memory_mb: int = 1024,
+        disk_gb: int = 8,
+        ip: str = "dhcp",
+        gateway: str = "",
+        start: bool = True,
+    ) -> str:
+        """
+        Dry run of create_lxc: returns the plan validated by the runner (including the VMID it will use)
+        and a single-use token valid 15 minutes. Nothing is created. Show the plan to the user.
+        :param hostname: Lowercase hostname, e.g. 'nginx-proxy'.
+        :param template: One of the allowed LXC templates from get_proxmox_policy.
+        :param storage: One of the allowed storages.
+        :param bridge: One of the allowed bridges.
+        :param cores: CPU cores.
+        :param memory_mb: RAM in MB.
+        :param disk_gb: Root disk size in GB.
+        :param ip: 'dhcp' or a CIDR like 192.168.20.15/24.
+        :param gateway: Gateway IP when ip is static, empty otherwise.
+        :param start: Start the container after creating it.
+        """
+        path, body = _lxc(hostname, template, storage, bridge, cores, memory_mb, disk_gb, ip, gateway, start)
+        return await actions.preview_action("create_lxc", path, body)
+
+    @tool(WRITE)
+    async def create_lxc(
+        hostname: str,
+        template: str,
+        storage: str,
+        bridge: str,
+        token: str,
+        cores: int = 1,
+        memory_mb: int = 1024,
+        disk_gb: int = 8,
+        ip: str = "dhcp",
+        gateway: str = "",
+        start: bool = True,
+    ) -> str:
+        """
+        Create an unprivileged LXC container in the AI pool, exactly as previewed. Call preview_create_lxc
+        first and pass the same arguments plus its token; the user approves this call in the Claude Code
+        permission prompt. The VMID shown in the preview is the one created.
+        :param token: Token returned by preview_create_lxc for these same arguments.
+        """
+        path, body = _lxc(hostname, template, storage, bridge, cores, memory_mb, disk_gb, ip, gateway, start)
+        return await actions.execute_action("create_lxc", path, body, token)
+
+    # --- create_vm -------------------------------------------------------------------------------------
+
+    @tool(READ)
+    async def preview_create_vm(
+        name: str,
+        iso: str = "",
+        storage: str = "",
+        bridge: str = "",
+        cores: int = 2,
+        memory_mb: int = 2048,
+        disk_gb: int = 16,
+        template: int = 0,
+        ip: str = "",
+        gateway: str = "",
+    ) -> str:
+        """
+        Dry run of create_vm: returns the plan validated by the runner (including the VMID) and a single-use
+        token valid 15 minutes. Nothing is created. Prefer a template: the VM is cloned from it and boots
+        already installed, with user 'agent' holding the runner's key, the given address, onboot set and the
+        disk resized; it is started right away. Use an installer ISO only for special cases (e.g. Windows):
+        the user then installs the OS from the Proxmox console. Give exactly one of template or iso.
+        :param name: Lowercase VM name.
+        :param iso: One of the allowed ISOs from get_proxmox_policy. Empty when using a template.
+        :param storage: One of the allowed storages.
+        :param bridge: One of the allowed bridges.
+        :param cores: CPU cores.
+        :param memory_mb: RAM in MB.
+        :param disk_gb: Disk size in GB (a template disk is grown to this size).
+        :param template: VMID of one of the allowed vm_templates from get_proxmox_policy. 0 when using an ISO.
+        :param ip: Template only: 'dhcp' (default) or a CIDR like 192.168.20.30/24.
+        :param gateway: Template only: gateway IP when ip is static, empty otherwise.
+        """
+        path, body = _vm(name, iso, storage, bridge, cores, memory_mb, disk_gb, template, ip, gateway)
+        return await actions.preview_action("create_vm", path, body)
+
+    @tool(WRITE)
+    async def create_vm(
+        name: str,
+        token: str,
+        iso: str = "",
+        storage: str = "",
+        bridge: str = "",
+        cores: int = 2,
+        memory_mb: int = 2048,
+        disk_gb: int = 16,
+        template: int = 0,
+        ip: str = "",
+        gateway: str = "",
+    ) -> str:
+        """
+        Create a VM in the AI pool, exactly as previewed. Call preview_create_vm first and pass the same
+        arguments plus its token; the user approves this call in the Claude Code permission prompt.
+        The VMID shown in the preview is the one created.
+        :param token: Token returned by preview_create_vm for these same arguments.
+        """
+        path, body = _vm(name, iso, storage, bridge, cores, memory_mb, disk_gb, template, ip, gateway)
+        return await actions.execute_action("create_vm", path, body, token)
+
+    # --- set_guest_options -----------------------------------------------------------------------------
+
+    @tool(READ)
+    async def preview_set_guest_options(
+        vmid: int,
+        onboot: Optional[bool] = None,
+        detach_iso: bool = False,
+        delete_nic: str = "",
+        cores: int = 0,
+        memory_mb: int = 0,
+    ) -> str:
+        """
+        Dry run of set_guest_options on a VM/LXC of the AI pool: returns the old and new values validated by
+        the runner and a single-use token valid 15 minutes. Give only what should change; a request that
+        changes nothing is refused.
+        :param vmid: VMID of the guest.
+        :param onboot: True or False to start (or not) the guest when the host boots; omit to leave it.
+        :param detach_iso: Eject the installer ISO (VMs only).
+        :param delete_nic: Network interface to remove, e.g. 'net1'. The last one cannot be removed.
+        :param cores: New CPU cores, 0 to leave them.
+        :param memory_mb: New RAM in MB, 0 to leave it.
+        """
+        path, body = _options(vmid, onboot, detach_iso, delete_nic, cores, memory_mb)
+        return await actions.preview_action("set_guest_options", path, body)
+
+    @tool(WRITE)
+    async def set_guest_options(
+        vmid: int,
+        token: str,
+        onboot: Optional[bool] = None,
+        detach_iso: bool = False,
+        delete_nic: str = "",
+        cores: int = 0,
+        memory_mb: int = 0,
+    ) -> str:
+        """
+        Change options of a VM/LXC of the AI pool, exactly as previewed. Call preview_set_guest_options first
+        and pass the same arguments plus its token; the user approves this call in the Claude Code
+        permission prompt.
+        :param token: Token returned by preview_set_guest_options for these same arguments.
+        """
+        path, body = _options(vmid, onboot, detach_iso, delete_nic, cores, memory_mb)
+        return await actions.execute_action("set_guest_options", path, body, token)
+
+    # --- enroll_guest ----------------------------------------------------------------------------------
+
+    @tool(READ)
+    async def preview_enroll_guest(
+        name: str,
+        vmid: int,
+        address: str = "",
+        groups: str = "",
+        read_user: str = "",
+        write_user: str = "",
+    ) -> str:
+        """
+        Dry run of enroll_guest: returns the target the runner would add, with the guest host key fingerprint,
+        and a single-use token valid 15 minutes. Show the fingerprint to the user: they can compare it with
+        `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the guest console. Use it right after creating
+        a guest from a template (wait until it has booted and has its address).
+        :param name: Target name, e.g. 'vault'.
+        :param vmid: VMID of the guest.
+        :param address: IPv4 the runner connects to. Required for a VM; for an LXC, omit it to read it
+                        through the Proxmox host instead of its own SSH.
+        :param groups: Comma-separated inventory groups, e.g. 'vms,docker'.
+        :param read_user: SSH user for diagnostics; empty for the default of a new guest (agent).
+        :param write_user: SSH user for plans; empty for the default of a new guest (agent on a VM, root on a new LXC).
+        """
+        path, body = _enroll(name, vmid, address, groups, read_user, write_user)
+        return await actions.preview_action("enroll_guest", path, body)
+
+    @tool(WRITE)
+    async def enroll_guest(
+        name: str,
+        vmid: int,
+        token: str,
+        address: str = "",
+        groups: str = "",
+        read_user: str = "",
+        write_user: str = "",
+    ) -> str:
+        """
+        Make a guest of the AI pool a target of list_targets, diagnostics and plans, exactly as previewed.
+        Call preview_enroll_guest first and pass the same arguments plus its token; the user approves this
+        call in the Claude Code permission prompt.
+        Next step: propose a plan applying the managed roles `ib_access` (ib_identity: agent) and `baseline`.
+        :param token: Token returned by preview_enroll_guest for these same arguments.
+        """
+        path, body = _enroll(name, vmid, address, groups, read_user, write_user)
+        return await actions.execute_action("enroll_guest", path, body, token)
+
+    # --- power_guest -----------------------------------------------------------------------------------
+
+    @tool(READ)
+    async def preview_power_guest(vmid: int, action: str) -> str:
+        """
+        Dry run of power_guest: returns the guest and action validated by the runner and a single-use token
+        valid 15 minutes.
+        :param vmid: VMID of the guest.
+        :param action: One of start, shutdown, stop, reboot.
+        """
+        path, body = _power(vmid, action)
+        return await actions.preview_action("power_guest", path, body)
+
+    @tool(WRITE)
+    async def power_guest(vmid: int, action: str, token: str) -> str:
+        """
+        Start, shutdown, stop or reboot a VM/LXC of the AI pool, exactly as previewed. Call
+        preview_power_guest first and pass the same arguments plus its token; the user approves this call in
+        the Claude Code permission prompt.
+        :param vmid: VMID of the guest.
+        :param action: One of start, shutdown, stop, reboot.
+        :param token: Token returned by preview_power_guest for these same arguments.
+        """
+        path, body = _power(vmid, action)
+        return await actions.execute_action("power_guest", path, body, token)
+
+    # --- Doc notes -------------------------------------------------------------------------------------
+
+    @tool(READ)
+    async def preview_doc_note(note: str, content: str, expected_sha256: str = "") -> str:
+        """
+        Dry run of a vault note write (.md or .canvas): returns the diff computed by the runner, whether it is
+        a best-practices (guidelines) change, and a single-use token valid 15 minutes. Nothing is written.
+        For a NEW note leave expected_sha256 empty and then call create_doc_note; to replace an EXISTING note
+        pass the sha256 returned by read_note and then call update_doc_note. Use Obsidian markdown (YAML
+        frontmatter, [[wikilinks]]) or JSON Canvas with 'nodes' and 'edges'. A guidelines change
+        (buenas-practicas/) steers the assistant itself: show the user the whole diff before writing it.
+        :param note: Vault-relative path starting with its folder, e.g. 'documentacion/servers/pve-node1.md'.
+        :param content: Full content of the note (not a diff).
+        :param expected_sha256: sha256 returned by read_note when updating an existing note; empty for a new one.
+        """
+        return await actions.preview_doc_note(note, content, expected_sha256)
+
+    @tool(WRITE)
+    async def create_doc_note(note: str, content: str, token: str) -> str:
+        """
+        Create a NEW note (.md or .canvas) in the vault, exactly as previewed. Fails if it already exists.
+        Call preview_doc_note first and pass the same note and content plus its token; the user approves this
+        call in the Claude Code permission prompt.
+        :param note: Vault-relative path starting with its folder, e.g. 'documentacion/servers/pve-node1.md'.
+        :param content: Full content of the note.
+        :param token: Token returned by preview_doc_note for this note and content.
+        """
+        body = actions.doc_body(note, content, "")
+        return await actions.write_doc_note("create_doc_note", "POST", body, token)
+
+    @tool(WRITE)
+    async def update_doc_note(note: str, content: str, expected_sha256: str, token: str) -> str:
+        """
+        Replace the content of an EXISTING vault note (.md or .canvas), exactly as previewed. First read it
+        with read_note and pass its sha256 to preview_doc_note; if the note changed since then the update is
+        rejected: read it again and merge. The user approves this call in the Claude Code permission prompt.
+        :param note: Vault-relative path starting with its folder, e.g. 'documentacion/servers/pve-node1.md'.
+        :param content: Full new content (not a diff).
+        :param expected_sha256: sha256 returned by read_note.
+        :param token: Token returned by preview_doc_note for these same arguments.
+        """
+        if not expected_sha256:
+            return _refuse("expected_sha256 is required to update a note.")
+        body = actions.doc_body(note, content, expected_sha256)
+        return await actions.write_doc_note("update_doc_note", "PUT", body, token)
+
+    # --- Ansible plans ---------------------------------------------------------------------------------
+
+    @tool(READ)
+    async def propose_plan(
+        title: str,
+        playbook: str,
+        files_json: str = "{}",
+        doc_note: str = "",
+        doc_content: str = "",
+        phase: str = "",
+        revises: str = "",
+        health_checks_json: str = "[]",
+    ) -> str:
+        """
+        Propose an Ansible playbook. The runner rehearses it (--check --diff) and returns its full rehearsal
+        report and hash: show the report to the user as it is. Nothing is applied here: when the user says to
+        apply it, call apply_plan with the returned id and hash. Never call apply_plan on your own initiative.
+        Investigate first with the read tools and follow read_guidelines. Pin container images only to a tag
+        confirmed with image_tags/image_digest, never to a version from memory. Write the documentation note
+        for the change in the same plan. Never put secret values in the plan: reference
+        {{ secret_<name> }} (the runner generates and encrypts it) on tasks with no_log: true and diff: false.
+        Not allowed: lookups, local_action, delegate_to the runner, connection/ansible_* variables,
+        check_mode: false, absolute src paths. The rehearsal changes nothing, so a task that needs an earlier
+        one (start a service whose package an earlier task installs) fails in it: guard only those tasks with
+        `when: not ansible_check_mode`; the report lists them as skipped. If the user rejects it, ask what to
+        change and propose a new version with revises=<previous id>.
+        :param title: Short title, e.g. 'Deploy Vaultwarden on media'.
+        :param playbook: The playbook YAML (a list of plays). hosts must be targets from list_targets.
+        :param files_json: JSON object {"files/<name>": "<content>"} with templates/files the playbook uses.
+        :param doc_note: Documentation note to write after a successful apply, e.g. 'documentacion/services/vaultwarden.md'.
+        :param doc_content: Full content of that note.
+        :param phase: Required when a play targets the Proxmox host: 'n/m', e.g. '1/3'.
+        :param revises: Id of the plan this one replaces, if any.
+        :param health_checks_json: JSON list of {"target", "port", "path", "expect_status", "host"} checked after apply; "host" is one of the target's own IPv4 addresses when the service is not on 127.0.0.1.
+        """
+        try:
+            files = json.loads(files_json or "{}")
+            checks = json.loads(health_checks_json or "[]")
+        except json.JSONDecodeError as exc:
+            return _refuse(f"files_json/health_checks_json must be valid JSON: {exc}")
+        body = {
+            "title": title,
+            "playbook": playbook,
+            "files": files,
+            "doc_note": doc_note or None,
+            "doc_content": doc_content or None,
+            "phase": phase or None,
+            "revises": revises or None,
+            "health_checks": checks,
+        }
+        return await actions.propose_plan(body)
+
+    @tool(READ)
+    async def get_plan(plan_id: str) -> str:
+        """
+        Return the status and full report of a plan (rehearsal, apply, health checks, snapshots), and its
+        hash while it is rehearsed (checked) and can still be applied.
+        :param plan_id: Plan id returned by propose_plan.
+        """
+        return _bad_plan_id(plan_id) or await actions.get_plan(plan_id)
+
+    @tool(WRITE)
+    async def apply_plan(plan_id: str, hash: str) -> str:
+        """
+        Apply a rehearsed plan, exactly as rehearsed. Only call it when the user asks to apply that plan,
+        after they saw its report. The user approves this call in the Claude Code permission prompt, which
+        shows the plan id and hash. Refused unless the plan is checked and the hash is the runner's.
+        :param plan_id: Plan id returned by propose_plan.
+        :param hash: Plan hash returned by propose_plan or get_plan.
+        """
+        return _bad_plan_id(plan_id) or await actions.apply_plan(plan_id, hash)
+
+    @tool(READ)
+    async def preview_rollback_plan(plan_id: str) -> str:
+        """
+        Show what rolling back an applied or failed plan would do: the snapshots taken right before it, and
+        the hash rollback_plan needs. Nothing changes here.
+        :param plan_id: Plan id returned by propose_plan.
+        """
+        return _bad_plan_id(plan_id) or await actions.preview_rollback(plan_id)
+
+    @tool(WRITE)
+    async def rollback_plan(plan_id: str, hash: str) -> str:
+        """
+        Roll the guests of an applied or failed plan back to the snapshots taken right before it.
+        Everything changed on those guests since then is lost; the Proxmox host is never rolled back.
+        Call preview_rollback_plan first and show its list to the user; the user approves this call in the
+        Claude Code permission prompt.
+        :param plan_id: Plan id returned by propose_plan.
+        :param hash: Rollback hash returned by preview_rollback_plan.
+        """
+        return _bad_plan_id(plan_id) or await actions.rollback_plan(plan_id, hash)
+
+    return mcp
