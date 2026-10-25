@@ -61,6 +61,27 @@ Faster to try, much weaker: Claude Code runs as your user, next to this repo, th
    claude remote-control
    ```
 
+## Status line
+
+[`claude/statusline.sh`](../claude/statusline.sh) draws Clawd next to the model, git branch, running subagents, the 5-hour and weekly usage, the prompt-cache time left and the context use. It works on Linux and macOS and needs `jq`. The settings call it as `claude-statusline`:
+
+- Container: the image installs it as `/usr/local/bin/claude-statusline`; nothing to do.
+- VM: `sudo apt install jq && sudo install -m 755 claude/statusline.sh /usr/local/bin/claude-statusline`.
+
+It is drawn by the terminal that runs Claude Code (`docker attach claude`, or your SSH session on the VM); the Claude app and claude.ai/code do not show status lines.
+
+## Stop using it
+
+Everything is behind the `mcp` and `claude` compose profiles, so the default stack does not start it. To go back:
+
+```bash
+docker compose --profile claude down    # stops claude and mcp-actions (and the rest of the stack)
+git checkout feat/nl-management
+docker compose up -d --build            # tools-server is rebuilt without the MCP endpoint
+```
+
+`claude-data/`, `config/claude.env` and `config/mcp-actions.env` are git-ignored and stay on disk; delete them to remove the Claude login.
+
 ## Known limits
 
 - The permission prompt shows the tool arguments, not the runner's plan: read the preview the model showed you before approving. The token and the fresh dry run make sure what runs is what was previewed.

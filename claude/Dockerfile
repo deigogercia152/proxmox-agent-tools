@@ -5,6 +5,10 @@ ARG CLAUDE_CODE_VERSION=latest
 RUN npm install -g --no-audit --no-fund "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && npm cache clean --force
 
+# Status line (Clawd, session/week limits, cache, context): needs jq.
+RUN apt-get update && apt-get install -y --no-install-recommends jq && rm -rf /var/lib/apt/lists/*
+COPY --chmod=755 statusline.sh /usr/local/bin/claude-statusline
+
 # The permissions are managed settings: root-owned, so the agent cannot loosen them.
 COPY .claude/settings.json /etc/claude-code/managed-settings.json
 
