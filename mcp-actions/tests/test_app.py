@@ -45,3 +45,10 @@ def test_startup_refuses_a_short_api_key(env, key):
     with pytest.raises(RuntimeError):
         create_app()
 
+
+
+def test_settings_accept_a_fractional_poll_interval(env):
+    from app.config import load_settings
+
+    env.setenv("PLAN_POLL_SECONDS", "0.5")
+    assert load_settings().plan_poll_seconds == 0.5

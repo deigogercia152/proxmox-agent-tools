@@ -36,7 +36,11 @@
       "Edit",
       "Write",
       "NotebookEdit",
-      "WebFetch"
+      "WebFetch",
+      "WebSearch",
+      "Read",
+      "Glob",
+      "Grep"
     ]
   }
 }

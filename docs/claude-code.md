@@ -16,7 +16,7 @@ Open WebUI showed a dialog; here the approval is Claude Code's permission prompt
 2. The model calls the executing tool (`create_lxc`, `power_guest`, `update_doc_note`, ...) with the same arguments and the token. Claude Code asks you first. mcp-actions refuses if the token is unknown, expired, used, or was issued for other arguments, and also if a fresh dry run no longer matches the preview.
 3. Plans: `propose_plan` rehearses (no approval) and returns the full report and its hash; `apply_plan(plan_id, hash)` asks you and the runner applies only that hash. Rollbacks work the same way with `preview_rollback_plan` and `rollback_plan`.
 
-The permissions live in [`claude/.claude/settings.json`](../claude/.claude/settings.json): every read and `preview_*` tool is allowed, every executing tool is `ask`, and `Bash`, `Edit`, `Write`, `NotebookEdit` and `WebFetch` are denied. Keep those denied: with a shell the model could read the MCP keys and call `mcp-actions` itself, skipping your approval.
+The permissions live in [`claude/.claude/settings.json`](../claude/.claude/settings.json): every read and `preview_*` tool is allowed, every executing tool is `ask`, and every built-in tool that touches files, the shell or the web (`Bash`, `Edit`, `Write`, `NotebookEdit`, `Read`, `Glob`, `Grep`, `WebFetch`, `WebSearch`) is denied. Keep them denied: with a shell the model could call `mcp-actions` itself and skip your approval, and with file reads or web search it could read the MCP keys (`config/*.env`, or `/proc/1/environ` in the container) and send them out.
 
 ## Option A: container (recommended)
 

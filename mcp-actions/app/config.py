@@ -22,6 +22,11 @@ def _int(name: str, default: int) -> int:
     return int(raw) if raw else default
 
 
+def _float(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    return float(raw) if raw else default
+
+
 def load_settings() -> Settings:
     api_key = os.environ.get("MCP_ACTIONS_API_KEY", "")
     if len(api_key) < 32:
@@ -36,6 +41,6 @@ def load_settings() -> Settings:
         timeout_seconds=_int("RUNNER_TIMEOUT_SECONDS", 60),
         plan_check_timeout_seconds=_int("PLAN_CHECK_TIMEOUT_SECONDS", 900),
         plan_apply_timeout_seconds=_int("PLAN_APPLY_TIMEOUT_SECONDS", 3600),
-        plan_poll_seconds=_int("PLAN_POLL_SECONDS", 5),
+        plan_poll_seconds=_float("PLAN_POLL_SECONDS", 5),
         **({} if hosts is None else {"allowed_hosts": tuple(h.strip() for h in hosts.split(",") if h.strip())}),
     )
