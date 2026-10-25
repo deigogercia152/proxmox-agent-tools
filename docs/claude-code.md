@@ -1,0 +1,68 @@
+# Claude Code (proof of concept)
+
+Drive the lab from Claude Code with Remote Control (the Claude app on the phone, or claude.ai/code) instead of Open WebUI. It uses your Claude subscription, not the API. Open WebUI keeps working unchanged next to it.
+
+```
+Claude Code ──MCP──▶ tools-server /mcp     the same read tools, TOOLS_API_KEY
+     │
+     └────MCP──▶ mcp-actions /mcp          preview (dry run) + token-bound execute ──▶ runner (write key)
+```
+
+## How approval works
+
+Open WebUI showed a dialog; here the approval is Claude Code's permission prompt.
+
+1. The model calls a `preview_*` tool (allowed without asking). The runner validates the request and does the dry run; the tool returns that plan, or the diff of a note, and a single-use `token` valid for 15 minutes.
+2. The model calls the executing tool (`create_lxc`, `power_guest`, `update_doc_note`, ...) with the same arguments and the token. Claude Code asks you first. mcp-actions refuses if the token is unknown, expired, used, or was issued for other arguments, and also if a fresh dry run no longer matches the preview.
+3. Plans: `propose_plan` rehearses (no approval) and returns the full report and its hash; `apply_plan(plan_id, hash)` asks you and the runner applies only that hash. Rollbacks work the same way with `preview_rollback_plan` and `rollback_plan`.
+
+The permissions live in [`claude/.claude/settings.json`](../claude/.claude/settings.json): every read and `preview_*` tool is allowed, every executing tool is `ask`, and `Bash`, `Edit`, `Write`, `NotebookEdit` and `WebFetch` are denied. Keep those denied: with a shell the model could read the MCP keys and call `mcp-actions` itself, skipping your approval.
+
+## Option A: container (recommended)
+
+The `claude` service runs `claude remote-control` on the `mcp` network only: it cannot reach the runner, there is no repo mount and no docker socket. The permissions are baked into the image as managed settings (`/etc/claude-code/managed-settings.json`), which the agent cannot change.
+
+1. Generate `MCP_ACTIONS_API_KEY` with `openssl rand -hex 32` and write `config/mcp-actions.env` from its example (it also takes the runner write key `RUNNER_API_KEY`).
+2. Write `config/claude.env` from [`config/claude.env.example`](../config/claude.env.example): the same `TOOLS_API_KEY` and `MCP_ACTIONS_API_KEY`.
+3. Build and log in once, interactively. The login and the workspace trust are stored in `./claude-data`:
+
+   ```bash
+   mkdir -p claude-data && sudo chown 1000:1000 claude-data
+   docker compose --profile claude build claude
+   docker compose --profile claude run --rm -it claude claude
+   # inside: /login (open the URL, paste the code), accept the workspace trust, check /mcp, then /exit
+   ```
+
+4. Start it, then open the session from the Claude app (Code) or claude.ai/code:
+
+   ```bash
+   docker compose --profile claude up -d
+   docker attach claude    # shows the Remote Control URL; detach with Ctrl-P Ctrl-Q, not Ctrl-C
+   ```
+
+Pin the Claude Code version you tested with `--build-arg CLAUDE_CODE_VERSION=<version>`; rebuild to update.
+
+## Option B: Claude Code installed on the VM
+
+Faster to try, much weaker: Claude Code runs as your user, next to this repo, the env files and docker. The permissions file is project settings that the agent could in principle edit, so keep `Edit`/`Write` denied and never start it with `--dangerously-skip-permissions`.
+
+1. Write `config/mcp-actions.env` as in option A, and start the stack with the MCP endpoints published on loopback:
+
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.mcp-host.yml --profile mcp up -d
+   ```
+
+2. Run Claude Code from the `claude/` folder with the keys and the loopback URLs exported:
+
+   ```bash
+   cd claude
+   set -a; . ../config/claude.env; set +a
+   export INFRA_READ_MCP_URL=http://127.0.0.1:8000/mcp INFRA_ACTIONS_MCP_URL=http://127.0.0.1:8002/mcp
+   claude remote-control
+   ```
+
+## Known limits
+
+- The permission prompt shows the tool arguments, not the runner's plan: read the preview the model showed you before approving. The token and the fresh dry run make sure what runs is what was previewed.
+- Long rehearsals and applies keep the tool call open (up to `MCP_TOOL_TIMEOUT`, set to about an hour in the settings).
+- Doc writes use one fixed chat id (`MCP_CHAT_ID`, default `claude-code`) for the runner's doc grant: the grant covers every Claude Code session.

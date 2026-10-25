@@ -4,7 +4,7 @@
 # --system-certs makes uv trust the Windows certificate store (needed behind a TLS-inspecting proxy).
 $ErrorActionPreference = "Continue"
 $root = Split-Path -Parent $PSScriptRoot
-$services = @("runner", "tools-server", "openwebui", "tool-sync")
+$services = @("runner", "tools-server", "openwebui", "tool-sync", "mcp-actions")
 $results = @()
 
 foreach ($service in $services) {

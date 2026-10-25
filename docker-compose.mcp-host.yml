@@ -1,0 +1,10 @@
+# Only for Claude Code installed directly on this VM (not the claude container):
+#   docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.mcp-host.yml --profile mcp up -d
+# Publishes the two MCP endpoints on loopback only; never bind them to 0.0.0.0.
+services:
+  tools-server:
+    ports:
+      - "127.0.0.1:8000:8000"
+  mcp-actions:
+    ports:
+      - "127.0.0.1:8002:8002"

@@ -5,7 +5,7 @@ set -u
 root="$(cd "$(dirname "$0")/.." && pwd)"
 failed=0
 summary=""
-for service in runner tools-server openwebui tool-sync; do
+for service in runner tools-server openwebui tool-sync mcp-actions; do
     printf '\n=== %s ===\n' "$service"
     (cd "$root/$service" && uv run pytest -q "$@")
     code=$?

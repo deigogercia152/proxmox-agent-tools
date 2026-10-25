@@ -49,8 +49,9 @@ services:
     volumes:
       # Paths in every tool are relative to this root: documentacion/..., buenas-practicas/...
       - ./vault:/data/vault:ro
-    # Not published: only reachable from open-webui as http://tools-server:8000.
-    networks: [tools, runner]
+    # Not published: only reachable from open-webui as http://tools-server:8000, and over MCP
+    # (http://tools-server:8000/mcp) from the claude container on the mcp network.
+    networks: [tools, runner, mcp]
 
   runner:
     <<: *hardened
@@ -93,6 +94,38 @@ services:
     depends_on: [open-webui]
     networks: [tools]
 
+  # --- Claude Code (proof of concept, see docs/claude-code.md) -----------------------------
+  # Off unless a profile is enabled: `--profile mcp` (Claude Code on the VM) or `--profile claude`.
+
+  mcp-actions:
+    # MCP twin of the native Open WebUI tool: preview (dry run) + token-bound execute, approved in
+    # Claude Code's permission prompt. Holds the runner write key, like the Open WebUI Valves.
+    <<: *hardened
+    build: ./mcp-actions
+    container_name: mcp-actions
+    profiles: [mcp, claude]
+    env_file: ./config/mcp-actions.env
+    depends_on: [runner]
+    networks: [runner, mcp]
+
+  claude:
+    # Claude Code with Remote Control: driven from the Claude app or claude.ai/code.
+    # Only on the mcp network: no runner, no repo mount, no docker socket. Permissions are
+    # managed settings baked into the image. First run: see docs/claude-code.md (login).
+    <<: *hardened
+    build: ./claude
+    container_name: claude
+    profiles: [claude]
+    env_file: ./config/claude.env
+    # Remote Control keeps an interactive session; a TTY lets `docker attach claude` show it.
+    tty: true
+    stdin_open: true
+    volumes:
+      # Home of the `node` user: the Claude login and session state.
+      - ./claude-data:/home/node:rw
+    depends_on: [tools-server, mcp-actions]
+    networks: [mcp]
+
 secrets:
   diag_ssh_key:
     file: ./secrets/diag_ssh_key
@@ -107,3 +140,5 @@ networks:
   tools: {}
   runner: {}
   llm: {}
+  # tools-server, mcp-actions and the claude container. Not internal: Claude Code needs Anthropic.
+  mcp: {}

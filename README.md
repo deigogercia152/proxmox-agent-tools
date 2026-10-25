@@ -20,6 +20,7 @@ tools-server ──read key──▶ runner /catalog     closed list of diagnost
 4. Ask the model to document the server ([docs/doc-scan.md](docs/doc-scan.md)); approve doc writes for that chat.
 5. Changes to machines go through Ansible plans you approve on their real rehearsal: [docs/plans.md](docs/plans.md).
 6. New guests: clone a cloud-init template and enroll it from the chat: [docs/new-guest.md](docs/new-guest.md).
+7. Optional, proof of concept: drive the same tools from Claude Code with Remote Control (phone): [docs/claude-code.md](docs/claude-code.md).
 
 Run every test suite with `scripts/test-all.sh` (Linux) or `.\scripts\test-all.ps1` (Windows); extra arguments go to pytest.
 
@@ -31,6 +32,8 @@ Run every test suite with `scripts/test-all.sh` (Linux) or `.\scripts\test-all.p
 | `runner/` | Internal only, the one component with credentials: diagnostics catalog (`ib-diag`), doc notes, policy-bound guest actions (create from a cloud-init template or ISO, options, power), enrollment of new guests, and Ansible plans. See [ADR 0001](docs/adr/0001-ansible-runner.md) and [ADR 0002](docs/adr/0002-natural-language-management.md). |
 | `openwebui/` | Native Open WebUI tool that shows the confirmation dialogs and calls the runner: doc writes, `create_lxc`, `create_vm`, `power_guest`, `propose_plan`, `apply_plan`, `get_plan`. |
 | `litellm/` | Config of the LiteLLM proxy between Open WebUI and Anthropic: native API with prompt caching. See [docs/llm-proxy.md](docs/llm-proxy.md). |
+| `mcp-actions/` | MCP server for Claude Code with the same writes as the native tool: `preview_*` dry runs and token-bound executing tools approved in Claude Code's permission prompt. tools-server serves the reads over MCP at `/mcp`. See [docs/claude-code.md](docs/claude-code.md). |
+| `claude/` | Claude Code workspace (`.mcp.json`, permissions, `CLAUDE.md`) and the image of the optional `claude` container. |
 | `tool-sync/` | One-shot container run on every `docker compose up`: installs or updates the `openwebui/` tool in Open WebUI through its API, keeping its Valves. |
 | `ansible/` | The bootstrap you run by hand for machines installed by hand, and the managed roles plans can apply (`ib_access`, `baseline`). See [docs/bootstrap.md](docs/bootstrap.md), [docs/identities.md](docs/identities.md) and [docs/new-guest.md](docs/new-guest.md). |
 | `config/` | `*.env.example` files; real `*.env` files are git-ignored. |
@@ -58,4 +61,5 @@ cd tools-server && uv run pytest -q
 cd runner && uv run pytest -q
 cd openwebui && uv run pytest -q
 cd tool-sync && uv run pytest -q
+cd mcp-actions && uv run pytest -q
 ```

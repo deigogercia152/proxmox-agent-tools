@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "infra-read": {
+      "type": "http",
+      "url": "${INFRA_READ_MCP_URL:-http://tools-server:8000/mcp}",
+      "headers": { "Authorization": "Bearer ${TOOLS_API_KEY}" }
+    },
+    "infra-actions": {
+      "type": "http",
+      "url": "${INFRA_ACTIONS_MCP_URL:-http://mcp-actions:8002/mcp}",
+      "headers": { "Authorization": "Bearer ${MCP_ACTIONS_API_KEY}" }
+    }
+  }
+}
