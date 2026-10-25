@@ -8,6 +8,7 @@ dependencies = [
     "uvicorn>=0.30",
     "proxmoxer>=2.1",
     "requests>=2.32",
+    "fastmcp==4.1.0",
 ]
 
 [dependency-groups]
