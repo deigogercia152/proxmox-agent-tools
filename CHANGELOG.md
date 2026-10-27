@@ -54,6 +54,9 @@ Formato: una entrada por cambio visible para quien opera el runner. Lo más nuev
 - Archivar lleva a `documentacion/archivo/AAAA-MM-DD/<ruta original>`, dentro de una carpeta que sí se sincroniza.
 
 ### Claude Code
+- Skills en `claude/.claude/skills/`: `homelab-docs`, `proxmox-lxc-nuevo`, `runner-gotchas`, `red-invitados` y `diagnostico-arr-stack`.
+- Nota de traspaso `documentacion/operacion/sesion-actual.md` en las reglas del agente.
+- `docs/engram.md`: diseño de Engram junto a Obsidian (contrastado con Engram 3.5.4) y `scripts/engram-drift.py`, que lista los recuerdos cuya nota de origen cambió.
 - Hook `PreToolUse` `claude/.claude/hooks/auto-approve-docs.py`: aprueba sin preguntar las notas de `documentacion/` que el servidor marcó limpias y pregunta por todo lo demás (siempre por `buenas-practicas/`). Registro en `~/.claude/logs/doc-approvals.log`. La imagen instala `python3-minimal`.
 - `create_doc_note` y `update_doc_note` salen de la lista `ask` (si estuvieran, Claude Code preguntaría aunque el hook diga `allow`); `preview_doc_batch` pasa a `allow`.
 
