@@ -20,3 +20,7 @@ The user approves each change in Claude Code's permission prompt, often from a p
 Never put secret values in plans: reference `{{ secret_<name> }}` on tasks with `no_log: true` and `diff: false`. Write the documentation note for a change in the same plan.
 
 If a tool is refused or fails, say so plainly and stop; do not retry an approval the user declined.
+
+## Yolo mode
+
+Only the user switches it on, on the management VM. Never ask for it unless the user brings it up. While `yolo_status` says it is on for a target, `yolo_exec`/`yolo_write_file` work there without a prompt: say what you run and why, prefer a plan for anything repeatable, and never reboot the Proxmox host, delete snapshots or backups, touch the Yolo state or log, or send secrets out of the home lab.

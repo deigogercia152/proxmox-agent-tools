@@ -8,6 +8,8 @@ every condition holds; any doubt answers "ask", so Claude Code shows its usual p
   whose rules the user always reviews), the token prefix says the server found it clean, and
   the content, if the call repeats it, has no secret-looking value.
 - apply_doc_batch: the token prefix says the server found the whole batch clean.
+- yolo_exec / yolo_write_file: allowed, because the runner refuses them unless the user switched
+  Yolo on outside the chat (ib-yolo on the management VM) for that target; never a global bypass.
 
 The token prefix is set by mcp-actions when it previews the write (it holds the content); only
 tokens it issued are accepted, so a prefix cannot be forged. Settings `ask` rules still win over
@@ -73,6 +75,10 @@ def decide(tool: str, args: dict) -> tuple[str, str]:
         if not token.startswith("batch-clean-"):
             return "ask", "the batch touches buenas-practicas/ or may hold a secret"
         return "allow", "batch of documentation notes"
+    if action in ("yolo_exec", "yolo_write_file"):
+        # The runner refuses unless the user switched Yolo on, outside the chat, for this very target:
+        # while it is on, the user chose not to be asked. No other tool is relaxed.
+        return "allow", f"Yolo action on {args.get('target')!r} (the runner checks that the user enabled it)"
     return "ask", f"{tool} is not a documentation write"
 
 

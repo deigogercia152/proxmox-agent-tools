@@ -84,3 +84,16 @@ def test_settings_route_the_doc_writes_to_the_hook_and_not_to_ask_rules():
     assert not re.fullmatch(group["matcher"], TOOL + "apply_plan")
     assert "auto-approve-docs.py" in group["hooks"][0]["command"]
     assert TOOL + "apply_plan" in ask
+
+
+def test_yolo_tools_are_left_to_the_runner_and_nothing_else_is_relaxed(tmp_path):
+    import re
+
+    assert run(tmp_path, "yolo_exec", target="guest-nw", command="id") == "allow"
+    assert run(tmp_path, "yolo_write_file", target="guest-nw", path="/etc/x", content="y") == "allow"
+    settings = json.loads(SETTINGS.read_text())
+    matcher = settings["hooks"]["PreToolUse"][0]["matcher"]
+    for tool in ("yolo_exec", "yolo_write_file"):
+        assert re.fullmatch(matcher, TOOL + tool) and TOOL + tool not in settings["permissions"]["ask"]
+    assert settings["permissions"]["defaultMode"] != "bypassPermissions"
+    assert settings["permissions"]["disableBypassPermissionsMode"] == "disable"

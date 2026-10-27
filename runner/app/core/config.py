@@ -97,6 +97,9 @@ class Settings:
     vault_git: bool = True
     vault_sync_trigger: Path | None = None
     vault_sync_status: Path | None = None
+    # Yolo: the state the user's ib-yolo writes (mounted read-only) and the append-only log. Unset = no Yolo.
+    yolo_state_file: Path | None = None
+    yolo_log_file: Path = Path("/data/yolo/yolo.log")
 
     @property
     def inventory_file(self) -> Path:
@@ -155,4 +158,6 @@ def load_settings() -> Settings:
         vault_git=os.environ.get("VAULT_GIT", "true").strip().lower() in ("1", "true", "yes"),
         vault_sync_trigger=_path("VAULT_SYNC_TRIGGER"),
         vault_sync_status=_path("VAULT_SYNC_STATUS"),
+        yolo_state_file=_path("YOLO_STATE_FILE"),
+        yolo_log_file=_path("YOLO_LOG_FILE") or Path("/data/yolo/yolo.log"),
     )

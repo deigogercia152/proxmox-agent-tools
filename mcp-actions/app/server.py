@@ -947,6 +947,39 @@ def build_server(settings: Settings, runner: RunnerClient, tokens: TokenStore, s
         """
         return await actions.apply_doc_batch(token)
 
+    # --- Yolo ------------------------------------------------------------------------------------------
+
+    @tool(READ)
+    async def yolo_status() -> str:
+        """
+        Whether the user switched Yolo mode on (with ib-yolo on the management VM), for which targets and for how
+        long. You cannot switch it on: never ask the user to run ib-yolo for you unless they asked for Yolo.
+        """
+        return _result(*await runner.call("GET", "/yolo"))
+
+    @tool(WRITE)
+    async def yolo_exec(target: str, command: str) -> str:
+        """
+        Only while the user has Yolo mode on for this target: run a shell command on it as root (bash -c),
+        for what the other tools cannot do. Refused otherwise. Every command is logged and noted in the vault;
+        the first one snapshots the guest. Never: reboot the Proxmox host, delete snapshots or backups, touch
+        the Yolo state or log, or send secrets out of the home lab. Prefer plans for anything repeatable.
+        :param target: Target name (or VMID) inside the Yolo scope.
+        :param command: The bash command.
+        """
+        return _result(*await runner.call("POST", "/yolo/exec", {"target": target, "command": command}, 320))
+
+    @tool(WRITE)
+    async def yolo_write_file(target: str, path: str, content: str) -> str:
+        """
+        Only while the user has Yolo mode on for this target: write a whole file as root (mode 0644, parent
+        directories created). Refused otherwise. Logged and noted in the vault like yolo_exec.
+        :param target: Target name (or VMID) inside the Yolo scope.
+        :param path: Absolute path on the target.
+        :param content: Full file content.
+        """
+        return _result(*await runner.call("POST", "/yolo/write", {"target": target, "path": path, "content": content}))
+
     # --- Note moves and archive ------------------------------------------------------------------------
 
     @tool(READ)

@@ -30,7 +30,8 @@
       "mcp__infra-actions__preview_power_guest",
       "mcp__infra-actions__preview_rollback_plan",
       "mcp__infra-actions__propose_plan",
-      "mcp__infra-actions__get_plan"
+      "mcp__infra-actions__get_plan",
+      "mcp__infra-actions__yolo_status"
     ],
     "ask": [
       "mcp__infra-actions__move_notes",
@@ -59,7 +60,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "mcp__infra-actions__(create_doc_note|update_doc_note|apply_doc_batch)",
+        "matcher": "mcp__infra-actions__(create_doc_note|update_doc_note|apply_doc_batch|yolo_exec|yolo_write_file)",
         "hooks": [
           {
             "type": "command",

@@ -55,6 +55,7 @@ def build_router(
     history: VaultHistory | None,
     vault: Callable[[], dict[str, Any]],
     trigger: Path | None,
+    yolo: Any = None,
 ) -> APIRouter:
     router = APIRouter(tags=["status"])
 
@@ -69,6 +70,7 @@ def build_router(
             "locked_targets": sorted({t for p in active for t in (p.get("targets") or [])}),
             "vault_history": history.log(5) if history is not None else None,
             "vault_sync": vault(),
+            "yolo": yolo.state() if yolo is not None else {"active": False, "configured": False},
         }
 
     @router.post("/vault/sync")

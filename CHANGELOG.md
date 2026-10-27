@@ -17,6 +17,12 @@ Formato: una entrada por cambio visible para quien opera el runner. Lo más nuev
 - Fase de sondeo: las tareas `vars: {ib_probe: true}` con un comando de solo lectura de la allowlist se ejecutan también en el ensayo; cualquier otra marcada así rechaza el plan.
 - El resultado del plan incluye `stdout`/`stderr` (truncados a 2000 caracteres y redactados) de las tareas `debug` y de las marcadas con `vars: {ib_show_output: true}` o la etiqueta `ib_show_output`.
 
+### Modo Yolo (nuevo, apagado por defecto)
+- `scripts/ib-yolo on --ttl 30m --scope guest-nw,1001 --reason "…"` en la VM 105 lo enciende; `ib-yolo off` lo apaga. TTL máximo 2 h. El runner lee el estado con un montaje de solo lectura: la IA no puede encenderlo.
+- `yolo_exec` y `yolo_write_file` (runner: `POST /yolo/exec`, `/yolo/write`) solo para los targets del alcance; los protegidos nunca. Snapshot `yolo-<id>` en el primer uso de cada guest, log de solo anexado y nota `documentacion/cambios/AAAA-MM-DD-yolo-<motivo>.md`.
+- Límites que se mantienen: no reiniciar el host, no borrar snapshots ni backups, no tocar el estado ni el log de Yolo.
+- El hook aprueba `yolo_*` (el runner decide); `bypassPermissions` sigue desactivado. Instalación en `docs/yolo.md`.
+
 ### Ciclo de vida de los LXC
 - `create_lxc` acepta `extra_nets`, `features`, `devices`, `timezone`, `nameservers` y `onboot`, validados contra la política. Las listas nuevas `LXC_ALLOWED_FEATURES` y `LXC_ALLOWED_DEVICES` están vacías por defecto: con la configuración actual todo extra se rechaza. `mounts` se rechaza explicando por qué (solo `root@pam`).
 - El resultado de `create_lxc` avisa de que no hay contraseña de root y de cómo entrar.

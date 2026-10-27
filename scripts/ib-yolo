@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""ib-yolo: switch Yolo mode on or off for the Infra-Brain runner. Run it on the management VM, as root.
+
+    ib-yolo on --ttl 30m --scope guest-nw,1001 --reason "migrar caddy a mano"
+    ib-yolo off
+    ib-yolo status
+
+The runner mounts the state directory read-only, so only this command (never the AI, a plan or
+a pasted instruction) can switch Yolo on. It expires by itself after --ttl (default 30m, max 2h).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+STATE = Path(os.environ.get("IB_YOLO_STATE", "/var/lib/infra-brain/yolo/state.json"))
+LOG = Path(os.environ.get("IB_YOLO_LOG", "/var/log/infra-brain/yolo/yolo.log"))
+MAX_TTL = 2 * 3600
+DEFAULT_TTL = 30 * 60
+
+
+def ttl_seconds(text: str) -> int:
+    match = re.fullmatch(r"(\d+)\s*([smh]?)", text.strip())
+    if not match:
+        raise argparse.ArgumentTypeError("use e.g. 30m, 90m, 2h or 600s")
+    value = int(match.group(1)) * {"": 60, "s": 1, "m": 60, "h": 3600}[match.group(2)]
+    if not 60 <= value <= MAX_TTL:
+        raise argparse.ArgumentTypeError("the TTL must be between 1 minute and 2 hours")
+    return value
+
+
+def scope_list(text: str) -> list[str]:
+    items = [s.strip() for s in text.split(",") if s.strip()]
+    if not items or not all(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", s) for s in items):
+        raise argparse.ArgumentTypeError("a comma-separated list of target names or VMIDs")
+    return items
+
+
+def write_state(state: dict) -> None:
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    temp = STATE.with_name(f".{STATE.name}.{os.getpid()}.tmp")
+    temp.write_text(json.dumps(state, indent=1) + "\n", encoding="utf-8")
+    temp.chmod(0o644)
+    os.replace(temp, STATE)
+
+
+def read_state() -> dict:
+    try:
+        return json.loads(STATE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def protect_log() -> str:
+    """Make the log append-only (chattr +a) when possible: then even its owner can only add lines."""
+    if not LOG.exists():
+        return f"log {LOG} does not exist yet (the runner creates it)"
+    done = subprocess.run(["chattr", "+a", str(LOG)], capture_output=True, text=True, check=False)
+    return "log is append-only (chattr +a)" if done.returncode == 0 else f"could not chattr +a the log: {done.stderr.strip()}"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="ib-yolo", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    on = sub.add_parser("on", help="switch Yolo on for some targets")
+    on.add_argument("--ttl", type=ttl_seconds, default=DEFAULT_TTL, help="30m by default, 2h at most")
+    on.add_argument("--scope", type=scope_list, required=True, help="targets or VMIDs, e.g. guest-nw,1001")
+    on.add_argument("--reason", required=True, help="why; it names the change note in the vault")
+    sub.add_parser("off", help="switch Yolo off now")
+    sub.add_parser("status", help="show the current state")
+    args = parser.parse_args(argv)
+
+    now = time.time()
+    if args.cmd == "on":
+        if not args.reason.strip():
+            parser.error("--reason cannot be empty")
+        state = {
+            "active": True,
+            "id": secrets.token_hex(4) + time.strftime("%H%M", time.localtime(now)),
+            "scope": args.scope,
+            "reason": args.reason.strip()[:200],
+            "started_at": now,
+            "expires_at": now + args.ttl,
+            "by": os.environ.get("SUDO_USER") or os.environ.get("USER") or "?",
+        }
+        write_state(state)
+        until = time.strftime("%H:%M", time.localtime(state["expires_at"]))
+        print(f"Yolo ON for {', '.join(args.scope)} until {until} (id {state['id']}). {protect_log()}.")
+        print("Stop it any time with: ib-yolo off")
+        return 0
+    if args.cmd == "off":
+        state = read_state()
+        if state:
+            state.update(active=False, expires_at=min(float(state.get("expires_at", now)), now), stopped_at=now)
+            write_state(state)
+        print("Yolo OFF.")
+        return 0
+    state = read_state()
+    if state.get("active") and float(state.get("expires_at", 0)) > now:
+        left = int(state["expires_at"] - now) // 60
+        print(f"Yolo ON for {', '.join(state['scope'])}: {left} min left (id {state['id']}, reason: {state['reason']}).")
+    else:
+        print("Yolo OFF.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

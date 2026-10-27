@@ -29,6 +29,8 @@ from .plans.service import PlanService, git_recorder
 from .proxmox import router as proxmox_router
 from .proxmox.actions import ActionService, ProxmoxApiWriter
 from . import status as status_router
+from .yolo import router as yolo_router
+from .yolo.service import SshExecutor, YoloService
 
 
 def load_inventory(settings: Settings) -> Inventory:
@@ -120,6 +122,36 @@ def build_plans(settings: Settings, writer: NoteWriter, catalog: CatalogService 
     )
 
 
+def build_yolo(settings: Settings, writer: NoteWriter, actions: ActionService | None) -> YoloService | None:
+    if settings.yolo_state_file is None:
+        return None
+    snapshot = None
+    if actions is not None and settings.pve_host:
+        api = ProxmoxApiWriter(settings).api
+
+        def snapshot(target, name):
+            guest = next((g for g in actions.guests() if int(g.get("vmid", -1)) == target.vmid), None)
+            if guest is None:
+                return {"snapshot": None, "reason": "not a guest of the AI pool"}
+            endpoint = getattr(api.nodes(guest["node"]), guest["type"])(target.vmid)
+            upid = endpoint.snapshot.post(snapname=name, description="Yolo mode: before the first command")
+            return {"snapshot": name, "upid": upid}
+
+    return YoloService(
+        state_file=settings.yolo_state_file,
+        log_file=settings.yolo_log_file,
+        inventory=lambda: load_inventory(settings),
+        executor=SshExecutor(
+            settings.ssh_dir / "ansible_ssh_key",
+            (settings.ssh_dir / "known_hosts", *enrolled_known_hosts(settings)),
+            write_user=settings.write_user,
+        ),
+        notes=writer,
+        snapshot=snapshot,
+        docs_folder=settings.vault_folders[0],
+    )
+
+
 def create_app(
     settings: Settings | None = None,
     grants: GrantStore | None = None,
@@ -127,6 +159,7 @@ def create_app(
     catalog: CatalogService | None = None,
     plans: PlanService | None = None,
     enroll: EnrollService | None = None,
+    yolo: YoloService | None = None,
 ) -> FastAPI:
     settings = settings or load_settings()
     if actions is None and settings.pve_host:
@@ -160,11 +193,15 @@ def create_app(
     app.include_router(proxmox_router.build_router(actions), dependencies=write)
     app.include_router(plans_router.build_router(plans), dependencies=write)
     app.include_router(enroll_router.build_router(enroll), dependencies=write)
+    if yolo is None:
+        yolo = build_yolo(settings, writer, actions)
+    app.include_router(yolo_router.build_router(yolo), dependencies=write)
     app.include_router(
         status_router.build_router(
             version=app.version,
             plans=plans,
             history=history,
+            yolo=yolo,
             vault=lambda: status_router.sync_status(
                 settings.vault_dir, settings.vault_folders, settings.vault_sync_status, settings.vault_sync_trigger
             ),
