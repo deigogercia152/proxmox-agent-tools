@@ -140,3 +140,10 @@ def test_moves_over_http_need_the_grant_and_confirmation_for_guidelines(vault):
     rules = {"moves": [{"src": "buenas-practicas/vieja.md", "dst": "buenas-practicas/nueva.md"}], "chat_id": "c"}
     assert client.post("/docs/moves", json=rules, headers=AUTH).status_code == 403
     assert client.post("/docs/moves", json={**rules, "confirmed": True}, headers=AUTH).status_code == 200
+
+
+def test_a_same_named_file_of_another_type_keeps_its_link(vault):
+    (vault / "documentacion/maquinas/1001 - jellyfin.canvas").write_text('{"nodes": [], "edges": []}')
+    (vault / "documentacion/ref.md").write_text("[[1001 - jellyfin.canvas]] y [[1001 - jellyfin]]\n")
+    mover(vault).apply([Move("documentacion/maquinas/1001 - jellyfin.md", "documentacion/maquinas/1001 - media.md")])
+    assert (vault / "documentacion/ref.md").read_text() == "[[1001 - jellyfin.canvas]] y [[1001 - media]]\n"

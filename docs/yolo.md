@@ -22,7 +22,7 @@ While it is on, `yolo_exec(target, command)` and `yolo_write_file(target, path, 
 
 | What | How |
 |------|-----|
-| The AI cannot switch it on | The state file (`/var/lib/infra-brain/yolo/state.json`) is written only by `ib-yolo`. The runner mounts it read-only and has no route that writes it; the management VM is never a target, so no plan or Yolo command reaches it. A state longer than 2 hours is ignored. |
+| The AI cannot switch it on | The state file (`/var/lib/infra-brain/yolo/state.json`) is written only by `ib-yolo`. The runner mounts it read-only and has no route that writes it; the management VM is never a target, so no plan or Yolo command reaches it. A state longer than 2 hours, or one that starts in the future, is ignored. |
 | Scope | Targets outside `--scope` are refused, and protected targets (the management VM, `PROTECTED_VMIDS`) even inside it. |
 | Everything is recorded | Each command or file (path and sha256), its exit code and the end of its output (redacted) go to the Yolo log (`/var/log/infra-brain/yolo/yolo.log`), which no route can clear; `ib-yolo on` makes it append-only with `chattr +a` when it exists. A summary goes to `documentacion/cambios/<date>-yolo-<reason>.md`. |
 | Snapshot | The first command on each guest of an activation takes a Proxmox snapshot `yolo-<id>` (no older snapshot is deleted). If the storage cannot, the result says so. The host has no snapshot. |

@@ -133,7 +133,8 @@ class YoloService:
         except (KeyError, TypeError, ValueError):
             return {"active": False, "error": "Unreadable Yolo state"}
         now = self._clock()
-        if not raw.get("active") or not _ID.match(ident) or not scope or expires - started > MAX_TTL_SECONDS + 60:
+        too_long = expires - started > MAX_TTL_SECONDS + 60 or started > now + 60  # a future start would stretch the cap
+        if not raw.get("active") or not _ID.match(ident) or not scope or too_long:
             return {"active": False}
         if now >= expires:
             return {"active": False, "expired_at": expires}

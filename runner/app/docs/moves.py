@@ -86,23 +86,30 @@ class NoteMover:
             moves.append(Move(note, f"{self._archive}/{date}/{note}"))
         return moves
 
-    def _rewrite_target(self, target: str, mapping: dict[str, str], stems: dict[str, str]) -> str | None:
+    def _rewrite_target(
+        self, target: str, mapping: dict[str, tuple[str, str]], stems: dict[str, tuple[str, str]]
+    ) -> str | None:
         """New link target for `target`, or None if it does not point at a moved note."""
         text = target.strip()
         bare = _no_ext(text)
         ext = text[len(bare):]
         if "/" not in bare:
-            new_stem = stems.get(bare.lower())
-            return None if new_stem is None or new_stem == bare else new_stem + ext
+            moved = stems.get(bare.lower())
+            # [[x.canvas]] is another file than a moved x.md: only a link without extension or with the same one.
+            if moved is None or (ext and ext != moved[1]):
+                return None
+            return None if moved[0] == bare else moved[0] + ext
         # Path link: match it as a suffix of a moved note's old path (the user's Obsidian vault root may differ).
-        for old, new in mapping.items():
+        for old, (new, suffix) in mapping.items():
+            if ext and ext != suffix:
+                continue
             if old == bare or old.endswith("/" + bare):
                 prefix = old[: len(old) - len(bare)]
                 rel = new[len(prefix):] if new.startswith(prefix) else new
                 return None if rel == bare else rel + ext
         return None
 
-    def _rewrite(self, note: str, text: str, mapping: dict[str, str], stems: dict[str, str]) -> tuple[str, int]:
+    def _rewrite(self, note: str, text: str, mapping: dict, stems: dict) -> tuple[str, int]:
         if note.endswith(".canvas"):
             try:
                 data = json.loads(text)
@@ -159,8 +166,8 @@ class NoteMover:
                 raise NoteError(f"[[{_stem(dst)}]] would be ambiguous: {other} already has that name. Choose another name.")
             taken[_stem(dst).lower()] = dst
 
-        mapping = {_no_ext(s): _no_ext(d) for s, d in zip(srcs, dsts)}
-        stems = {_stem(s).lower(): _stem(d) for s, d in zip(srcs, dsts)}
+        mapping = {_no_ext(s): (_no_ext(d), PurePosixPath(s).suffix) for s, d in zip(srcs, dsts)}
+        stems = {_stem(s).lower(): (_stem(d), PurePosixPath(s).suffix) for s, d in zip(srcs, dsts)}
         rewrites = []
         for note in existing:
             data = sources.get(note) or (self._root / note).read_bytes()

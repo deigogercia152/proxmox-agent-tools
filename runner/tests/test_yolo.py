@@ -165,3 +165,13 @@ def test_no_endpoint_switches_it_on_and_status_shows_it(tmp_path):
 def test_without_a_state_file_yolo_does_not_exist(tmp_path):
     client = TestClient(create_app(Settings(api_key=KEY, vault_dir=tmp_path)))
     assert client.post("/yolo/exec", json={"target": "media", "command": "id"}, headers=AUTH).status_code == 503
+
+
+def test_a_state_that_starts_in_the_future_is_ignored(yolo):
+    service, _, _, tmp_path, _ = yolo
+    now = __import__("time").time()
+    state_file = tmp_path / "state" / "state.json"
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    start = now + 30 * 86400
+    state_file.write_text(json.dumps({"active": True, "id": "abcdef12", "scope": ["media"], "reason": "x", "started_at": start, "expires_at": start + 3600}))
+    assert service.state()["active"] is False

@@ -14,6 +14,7 @@ Formato: una entrada por cambio visible para quien opera el runner. Lo más nuev
 - Aviso en el informe si el playbook toca nftables, iptables, ufw o firewalld.
 - `propose_plan(patch=..., revises=X)`: diff unificado sobre el playbook de X en vez del playbook entero; hereda sus ficheros.
 - `doc_mode` (`auto`, `create`, `update`, `append_section`) y `doc_on_failure` para la nota del plan.
+- Sondas acotadas tras la verificación: `ip` solo lectura (`show`/`list`), `systemctl` solo nombres de unidad, sin `environment`/`delegate_to`/`become_user`.
 - Fase de sondeo: las tareas `vars: {ib_probe: true}` con un comando de solo lectura de la allowlist se ejecutan también en el ensayo; cualquier otra marcada así rechaza el plan.
 - El resultado del plan incluye `stdout`/`stderr` (truncados a 2000 caracteres y redactados) de las tareas `debug` y de las marcadas con `vars: {ib_show_output: true}` o la etiqueta `ib_show_output`.
 
@@ -51,6 +52,7 @@ Formato: una entrada por cambio visible para quien opera el runner. Lo más nuev
 ### Mover y archivar notas
 - `preview_move_notes([{src, dst}])` → `move_notes(token)` y `preview_archive_notes([...])` → `archive_notes(token)` (runner: `POST /docs/moves/preview` y `/docs/moves`). Todo o nada, un commit, sin borrado.
 - Reescribe `[[x]]`, `[[x|alias]]`, `[[x#sec]]`, `![[x]]`, `[[carpeta/x]]` y los `file` de los `.canvas`. Rechaza un destino con el mismo nombre que otra nota. No reescribe enlaces markdown `[texto](x.md)`.
+- Un enlace a otro tipo de fichero con el mismo nombre (`[[x.canvas]]` al mover `x.md`) ya no se reescribe.
 - Archivar lleva a `documentacion/archivo/AAAA-MM-DD/<ruta original>`, dentro de una carpeta que sí se sincroniza.
 
 ### Claude Code

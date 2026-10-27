@@ -128,3 +128,24 @@ def test_stat_formats_are_codes_only():
     assert ok[2] == []
     bad = probe.mark([{"hosts": "pve", "tasks": [_task("s", "stat --printf=x /dev/dri")]}])
     assert len(bad[2]) == 1
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["ip route del default", "ip addr flush dev eth0", "ip -br addr add 10.9.9.9/24 dev eth0", "ip route add 1.2.3.0/24 via 10.0.0.1",
+     "systemctl is-active --now x"],
+)  # fmt: skip
+def test_write_subcommands_of_allowed_families_are_refused(command):
+    _, names, errors = probe.mark([{"hosts": "pve", "tasks": [_task("w", command)]}])
+    assert names == [] and len(errors) == 1
+
+
+@pytest.mark.parametrize("command", ["ip addr", "ip -4 addr show", "ip -br addr show dev eth0", "ip route show", "ip route", "ip -6 route list"])
+def test_read_forms_of_ip_are_probes(command):
+    assert probe.mark([{"hosts": "pve", "tasks": [_task("r", command)]}])[2] == []
+
+
+@pytest.mark.parametrize("key", [{"environment": {"PATH": "/tmp"}}, {"delegate_to": "pve"}, {"become_user": "postgres"}])
+def test_probes_cannot_change_where_or_how_they_run(key):
+    _, names, errors = probe.mark([{"hosts": "pve", "tasks": [_task("p", "pct list", **key)]}])
+    assert names == [] and len(errors) == 1

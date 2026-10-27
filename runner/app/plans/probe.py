@@ -50,6 +50,29 @@ def _stat(*args: str) -> None:
     _paths(check_meta_path)(*words)
 
 
+_IFACE = re.compile(r"^[A-Za-z0-9_.@-]{1,15}$")
+
+
+def _ip(*args: str) -> None:
+    """ip [-4|-6|-br|-o] addr|route|link [show|list [dev IFACE]]: never add, del, flush, set or replace."""
+    words = list(args)
+    while words and words[0] in ("-4", "-6", "-br", "-o"):
+        words.pop(0)
+    if not words or words.pop(0) not in ("addr", "address", "a", "route", "r", "link", "l"):
+        raise CatalogError("ip needs addr, route or link")
+    if words and words[0] in ("show", "list", "ls"):
+        words.pop(0)
+    if words[:1] == ["dev"] and len(words) == 2 and _IFACE.match(words[1]):
+        words = []
+    if words:
+        raise CatalogError("only `ip <object> show [dev IFACE]` reads")
+
+
+def _units(*args: str) -> None:
+    if not args or any(a.startswith("-") or not re.fullmatch(r"[A-Za-z0-9@._:-]{1,128}", a) for a in args):
+        raise CatalogError("systemctl takes unit names only, no options")
+
+
 def _vmid(*args: str) -> None:
     if len(args) != 1 or not args[0].isdigit():
         raise CatalogError("exactly one VMID")
@@ -63,13 +86,11 @@ ALLOWED: dict[tuple[str, ...], Callable[..., None]] = {
     ("qm", "config"): _vmid,
     ("qm", "status"): _vmid,
     ("lxc-info",): _any,
-    ("ip", "-br", "addr"): _any,
-    ("ip", "addr"): _any,
-    ("ip", "route"): _any,
-    ("systemctl", "is-active"): _any,
-    ("systemctl", "is-enabled"): _any,
-    ("systemctl", "status"): _any,
-    ("systemctl", "show"): _any,
+    ("ip",): _ip,
+    ("systemctl", "is-active"): _units,
+    ("systemctl", "is-enabled"): _units,
+    ("systemctl", "status"): _units,
+    ("systemctl", "show"): _units,
     ("getent",): _any,
     ("id",): _any,
     ("dpkg", "-l"): _any,
@@ -95,6 +116,9 @@ def _argv(task: dict) -> list[str]:
         raise CatalogError("only ansible.builtin.command can probe (never shell)")
     if "args" in task:
         raise CatalogError("no args (chdir, creates, stdin...)")
+    changed = sorted(k for k in ("environment", "delegate_to", "become_user", "become_method") if k in task)
+    if changed:
+        raise CatalogError(f"a probe cannot set {', '.join(changed)}")
     value = task[module]
     if isinstance(value, dict):
         if set(value) - {"argv", "cmd"}:
