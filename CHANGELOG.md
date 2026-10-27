@@ -14,6 +14,7 @@ Formato: una entrada por cambio visible para quien opera el runner. Lo más nuev
 - Aviso en el informe si el playbook toca nftables, iptables, ufw o firewalld.
 - `propose_plan(patch=..., revises=X)`: diff unificado sobre el playbook de X en vez del playbook entero; hereda sus ficheros.
 - `doc_mode` (`auto`, `create`, `update`, `append_section`) y `doc_on_failure` para la nota del plan.
+- Fase de sondeo: las tareas `vars: {ib_probe: true}` con un comando de solo lectura de la allowlist se ejecutan también en el ensayo; cualquier otra marcada así rechaza el plan.
 - El resultado del plan incluye `stdout`/`stderr` (truncados a 2000 caracteres y redactados) de las tareas `debug` y de las marcadas con `vars: {ib_show_output: true}` o la etiqueta `ib_show_output`.
 
 ### Ciclo de vida de los LXC

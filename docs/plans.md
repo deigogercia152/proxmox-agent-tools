@@ -67,6 +67,10 @@ Guard such tasks with `when: not ansible_check_mode`, never with `check_mode: fa
 
 A guarded task runs only on apply, so the rehearsal shows nothing about it. The report and the dialog list every such task under **Skipped during the rehearsal**, so you know which steps you approve without having seen them. Keep the guard to the tasks that need it, and add a `health_checks` entry for what they start.
 
+### Probes: read-only commands that do run in the rehearsal
+
+Mark a task `vars: {ib_probe: true}` (or tag `ib_probe`) and it runs for real in the rehearsal, so later tasks can use its output instead of `| default('')`. Only `ansible.builtin.command` (never `shell`, no `args`, no templating in the command) running one of these: `pct config|status|list`, `qm config|status`, `lxc-info`, `ip addr|route`, `systemctl is-active|is-enabled|status|show`, `getent`, `id`, `dpkg -l`, `apt-cache policy`, `findmnt`, `df`, `cat <path>` (same rules as `read_file`), `stat [-L] [-c FORMAT] <path>` and `ls <path>` (same trees as `file_owner`). Anything else marked as a probe refuses the plan with the reason. The runner adds `check_mode: false` and `changed_when: false` to those tasks in the bundle (a plan still cannot write `check_mode: false`) and keeps the playbook as written in `playbook.src.yml`; the report marks them `probe`.
+
 ## Secrets
 
 Playbooks reference secrets by name, as `{{ secret_vaultwarden_admin_token }}`:

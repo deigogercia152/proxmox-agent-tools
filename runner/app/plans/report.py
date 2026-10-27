@@ -100,7 +100,9 @@ def _status(result: dict[str, Any]) -> str:
     return "changed" if result.get("changed") else "ok"
 
 
-def parse(raw: str, check: bool, show: frozenset[str] | set[str] = frozenset()) -> dict[str, Any]:
+def parse(
+    raw: str, check: bool, show: frozenset[str] | set[str] = frozenset(), probes: frozenset[str] | set[str] = frozenset()
+) -> dict[str, Any]:
     """Parse the JSON callback output. Unparseable output becomes a failed report with its tail.
 
     `show` names the tasks whose output is kept (see output_tasks); debug tasks always show theirs.
@@ -126,7 +128,9 @@ def parse(raw: str, check: bool, show: frozenset[str] | set[str] = frozenset()) 
                     "module": module,
                     "status": status,
                 }
-                if module in FLAGGED_MODULES:
+                if check and entry["task"] in probes:
+                    entry["probe"] = True  # a vetted read-only command: it really ran in the rehearsal
+                elif module in FLAGGED_MODULES:
                     # check mode skips these: their effect is unknown until apply.
                     entry["unpredictable"] = True
                 diff = _diff_text(result.get("diff"))

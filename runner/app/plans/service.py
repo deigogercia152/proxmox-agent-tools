@@ -28,6 +28,7 @@ from ..inventory.targets import Inventory, Target
 from . import bundle, report
 from .ansible_cli import CANCELLED, TIMED_OUT, PlaybookRunner
 from .filter import PlanFilter
+from . import probe
 from .patch import PatchError, apply_patch
 from .secrets import SecretError, SecretStore
 
@@ -90,7 +91,7 @@ class PlanInput:
 
 DOC_MODES = ("auto", "create", "update", "append_section")
 # Written by the runner into every bundle; everything else in it came from the plan's files.
-_RUNNER_ENTRIES = {"playbook.yml", "ansible.cfg", "inventory.yml", "secrets.yml", "plan.json", "roles", bundle.MANAGED_DIR}
+_RUNNER_ENTRIES = {"playbook.yml", "playbook.src.yml", "ansible.cfg", "inventory.yml", "secrets.yml", "plan.json", "roles", bundle.MANAGED_DIR}
 
 
 # A firewall reload on the target Ansible is connected to can drop that very SSH session.
@@ -249,10 +250,12 @@ class PlanService:
             root = self._state_path(plan.revises).parent / "bundle"
         except PlanNotFound as exc:
             raise PlanRejected([str(exc)]) from exc
-        if not (root / "playbook.yml").is_file():
+        # The playbook as the model wrote it: with probes, playbook.yml is the runner's rewrite.
+        source = root / "playbook.src.yml" if (root / "playbook.src.yml").is_file() else root / "playbook.yml"
+        if not source.is_file():
             raise PlanRejected([f"Plan {plan.revises} has no playbook to patch; send the whole playbook."])
         try:
-            playbook = apply_patch((root / "playbook.yml").read_text(encoding="utf-8"), plan.patch or "")
+            playbook = apply_patch(source.read_text(encoding="utf-8"), plan.patch or "")
         except PatchError as exc:
             raise PlanRejected([str(exc)]) from exc
         files = plan.files
@@ -332,6 +335,17 @@ class PlanService:
                 ]
             )
 
+        marked, probes, probe_errors = probe.mark(plays)
+        if probe_errors:
+            raise PlanRejected(probe_errors)
+        playbook_text, files = plan.playbook, dict(plan.files)
+        if probes:
+            import yaml
+
+            # The runner, not the plan, adds check_mode: false to the vetted probes; the original stays beside it.
+            playbook_text = yaml.safe_dump(marked, sort_keys=False, allow_unicode=True)
+            files["playbook.src.yml"] = plan.playbook
+
         targets = self._resolve(checked.hosts, allowed)
         if not targets:
             raise PlanRejected(["The plan does not reach any allowed target."])
@@ -371,8 +385,8 @@ class PlanService:
         try:
             digest = bundle.build(
                 staging / "bundle",
-                playbook=plan.playbook,
-                files=plan.files,
+                playbook=playbook_text,
+                files=files,
                 roles_dir=self._roles,
                 inventory_text=bundle.render_inventory(targets, inv, self._ssh, self._write_user, extra, self._known_hosts),
                 secrets_text=secrets_text,
@@ -407,8 +421,9 @@ class PlanService:
             "snapshots": snapshots,
             "no_snapshot": no_snapshot,
             "doc": doc,
-            "check": report.parse(raw, check=True, show=set(show)),
+            "check": report.parse(raw, check=True, show=set(show), probes=set(probes)),
             "show_output": show,
+            "probes": probes,
             "check_exit_code": code,
             "status": "checked",
             "warnings": [FIREWALL_WARNING] if _FIREWALL.search(plan.playbook + "\n".join(plan.files.values())) else [],
