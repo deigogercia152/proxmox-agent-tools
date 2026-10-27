@@ -137,7 +137,7 @@
    y reconstruir. El `.git` del vault puede quedarse, o se apaga con `VAULT_GIT=false`.
 
 ## Verificación independiente
-Un verificador independiente revisó `f9ccd54..2e10a3c` por áreas de riesgo y ejecutó todas las suites en una copia aparte. Las aprobaciones (tokens, hook y `settings.json`), la activación de Yolo, los cerrojos y cancelaciones y la compatibilidad con Open WebUI pasaron. Encontró tres defectos causados por el cambio, corregidos en `4ad…` (el commit siguiente a este informe) con un test que reproduce cada uno:
+Un verificador independiente revisó `f9ccd54..2e10a3c` por áreas de riesgo y ejecutó todas las suites en una copia aparte. Las aprobaciones (tokens, hook y `settings.json`), la activación de Yolo, los cerrojos y cancelaciones y la compatibilidad con Open WebUI pasaron. Encontró tres defectos causados por el cambio, corregidos en `a17e8bf` con un test que reproduce cada uno:
 
 1. **Grave:** la allowlist de sondas aceptaba `ip route del default` o `ip addr add …`. Como `propose_plan` no pide aprobación, eso se habría ejecutado en el ensayo sin que tú aprobaras nada. Ahora `ip` solo admite `show`/`list`, `systemctl` solo nombres de unidad, y una sonda no puede cambiar `environment`, `delegate_to` ni `become_user`.
 2. Mover `foo.md` reescribía también un enlace a `foo.canvas`. Ahora solo cambian los enlaces sin extensión o con la misma extensión que la nota movida.
