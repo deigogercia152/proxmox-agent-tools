@@ -13,7 +13,7 @@ The user approves each change in Claude Code's permission prompt, often from a p
 
 1. Call the `preview_*` tool first. Show the user the plan or diff it returns, in short.
 2. Only when the user agrees, call the executing tool with exactly the same arguments and the `token` from the preview. A token is single-use and expires in 15 minutes; if it is refused, preview again.
-3. Ansible plans: `propose_plan` rehearses the playbook. Show the user the full rehearsal report it returns, unedited. Call `apply_plan` with the plan id and hash only when the user asks to apply that plan, never on your own initiative. If the user rejects it, ask what to change and propose a new version with `revises`.
+3. Ansible plans: `propose_plan` rehearses the playbook. Show the user the full rehearsal report it returns, unedited. Call `apply_plan` with the plan id and hash only when the user asks to apply that plan, never on your own initiative. If the user rejects it, ask what to change and propose a new version with `revises`. `apply_plan` returns within seconds: while the plan is `applying`, follow it with `get_plan(plan_id, status_only=true)` (not the full report) and tell the user how it ends. If it hangs, offer `cancel_plan`. To see what a task printed, give it `vars: {ib_show_output: true}` or use `debug`: its output comes in the plan result. Never apply an old or replaced plan "to test" the runner: use `runner_status`.
 4. Rollbacks: `preview_rollback_plan`, show the snapshots that will be restored, then `rollback_plan` with its hash only when the user asks.
 
 Never put secret values in plans: reference `{{ secret_<name> }}` on tasks with `no_log: true` and `diff: false`. Write the documentation note for a change in the same plan.

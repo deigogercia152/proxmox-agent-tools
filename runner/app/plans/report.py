@@ -15,6 +15,49 @@ from .filter import FLAGGED_MODULES, SKIPPED_IN_CHECK, short_module
 
 MAX_DIFF_LINES = 120
 MAX_DIALOG_CHARS = 6000
+MAX_OUTPUT_CHARS = 2000
+SHOW_OUTPUT = "ib_show_output"
+_TASK_LISTS = ("tasks", "pre_tasks", "post_tasks", "handlers", "block", "rescue", "always")
+
+
+def output_tasks(plays: Any) -> list[str]:
+    """Names of the tasks whose output the report shows: `vars: {ib_show_output: true}` or tag ib_show_output.
+
+    A bare `ib_show_output: true` task key is not valid Ansible (unknown task keyword), hence a var or a tag.
+    """
+    names: list[str] = []
+
+    def walk(items: Any) -> None:
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict):
+                continue
+            tags = item.get("tags")
+            tags = [tags] if isinstance(tags, str) else tags if isinstance(tags, list) else []
+            variables = item.get("vars") if isinstance(item.get("vars"), dict) else {}
+            if item.get("name") and (variables.get(SHOW_OUTPUT) in (True, "true", "yes") or SHOW_OUTPUT in tags):
+                names.append(str(item["name"]))
+            for key in _TASK_LISTS:
+                walk(item.get(key))
+
+    walk(plays)
+    return names
+
+
+def _clip(value: Any) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+    if len(text) > MAX_OUTPUT_CHARS:
+        text = text[:MAX_OUTPUT_CHARS] + f"[... {len(text) - MAX_OUTPUT_CHARS} more characters ...]"
+    return redact(text)
+
+
+def _output(result: dict[str, Any], module: str) -> dict[str, str]:
+    """stdout/stderr (or a debug msg), truncated and redacted. no_log results arrive censored by Ansible."""
+    if module == "debug":
+        shown = {k: result[k] for k in ("msg",) if k in result} or {
+            k: v for k, v in result.items() if not k.startswith("_") and k not in ("action", "changed", "failed")
+        }
+        return {k: _clip(v) for k, v in shown.items()}
+    return {k: _clip(result[k]) for k in ("stdout", "stderr", "msg") if result.get(k)}
 
 
 def _diff_text(diff: Any) -> str:
@@ -57,8 +100,11 @@ def _status(result: dict[str, Any]) -> str:
     return "changed" if result.get("changed") else "ok"
 
 
-def parse(raw: str, check: bool) -> dict[str, Any]:
-    """Parse the JSON callback output. Unparseable output becomes a failed report with its tail."""
+def parse(raw: str, check: bool, show: frozenset[str] | set[str] = frozenset()) -> dict[str, Any]:
+    """Parse the JSON callback output. Unparseable output becomes a failed report with its tail.
+
+    `show` names the tasks whose output is kept (see output_tasks); debug tasks always show theirs.
+    """
     try:
         start = raw.index("{")
         data = json.loads(raw[start:])
@@ -88,6 +134,10 @@ def parse(raw: str, check: bool) -> dict[str, Any]:
                     entry["diff"] = diff
                 if status in ("failed", "unreachable"):
                     entry["message"] = redact(str(result.get("msg") or result.get("stderr") or "")[:2000])
+                if status != "skipped" and (module == "debug" or entry["task"] in show):
+                    output = _output(result, module)
+                    if output:
+                        entry["output"] = output
                 tasks.append(entry)
 
     stats = data.get("stats", {})

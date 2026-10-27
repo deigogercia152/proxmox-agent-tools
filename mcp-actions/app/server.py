@@ -34,8 +34,17 @@ INSTRUCTIONS = (
     "preview_<action> returns the plan validated by the runner and a token; show that plan to the user, "
     "then call <action> with exactly the same arguments plus the token. The user approves that call in the "
     "Claude Code permission prompt. Plans: propose_plan rehearses, show its report, and call apply_plan with "
-    "its id and hash only when the user asks to apply it."
+    "its id and hash only when the user asks to apply it. apply_plan returns quickly: while the plan is still "
+    "applying, follow it with get_plan(plan_id, status_only=true); cancel_plan stops a run that hangs."
 )
+
+# get_plan(status_only=true) returns exactly these fields.
+STATUS_FIELDS = ("status", "error", "failure", "tasks_summary")
+PLAN_FIELDS = (
+    "status", "error", "failure", "tasks_summary", "tasks", "report", "hash", "title", "tier", "phase", "targets",
+    "warnings", "stale", "health", "doc", "doc_result", "snapshots", "snapshots_taken", "superseded_by", "revises",
+    "recorded", "check", "apply", "created_at", "approved_at", "finished_at",
+)  # fmt: skip
 
 
 def _dumps(data: dict) -> str:
@@ -53,14 +62,29 @@ def _result(status: int, payload: Any) -> str:
     return _dumps({"ok": True, **(payload if isinstance(payload, dict) else {"result": payload})})
 
 
+def _tasks(plan: dict) -> list[dict]:
+    run = plan.get("apply") or plan.get("check") or {}
+    keep = ("host", "task", "module", "status", "message", "output")
+    return [{k: t[k] for k in keep if k in t} for t in run.get("tasks", [])]
+
+
+def _tasks_summary(plan: dict) -> dict:
+    """Counts per task status, plus the failed tasks with their message: a few hundred bytes, not the report."""
+    tasks = _tasks(plan)
+    counts: dict[str, int] = {}
+    for t in tasks:
+        counts[t.get("status", "?")] = counts.get(t.get("status", "?"), 0) + 1
+    failed = [
+        {k: t[k] for k in ("host", "task", "message") if k in t} for t in tasks if t.get("status") in ("failed", "unreachable")
+    ]
+    return {"run": "apply" if plan.get("apply") else "check", "counts": counts, "failed": failed}
+
+
 def _plan_summary(plan: dict) -> dict:
     """Status and per-task outcome, never the secret values."""
-    keep = ("id", "status", "tier", "phase", "targets", "error", "health", "doc_result", "recorded")
+    keep = ("id", "status", "failure", "tier", "phase", "targets", "error", "warnings", "stale", "health", "doc_result", "recorded")
     summary = {k: plan[k] for k in keep if k in plan}
-    run = plan.get("apply") or plan.get("check") or {}
-    summary["tasks"] = [
-        {k: t[k] for k in ("host", "task", "module", "status", "message") if k in t} for t in run.get("tasks", [])
-    ]
+    summary["tasks"] = _tasks(plan)
     return {"ok": plan.get("status") in ("applied", "checked"), **summary}
 
 
@@ -267,7 +291,7 @@ class Actions:
             }
         )
 
-    async def get_plan(self, plan_id: str) -> str:
+    async def get_plan(self, plan_id: str, fields: list[str] | None = None) -> str:
         status, plan = await self.runner.call("GET", f"/plans/{plan_id}")
         if status >= 400:
             return _result(status, plan)
@@ -277,12 +301,27 @@ class Actions:
             plan.pop("hash", None)
         if report:
             plan["report"] = report
-        return _dumps({"ok": True, **plan})
+        if not fields:
+            return _dumps({"ok": True, **plan})
+        unknown = sorted(set(fields) - set(PLAN_FIELDS))
+        if unknown:
+            return _refuse(f"Unknown field(s): {', '.join(unknown)}. Known: {', '.join(PLAN_FIELDS)}.")
+        derived = {"tasks_summary": _tasks_summary(plan), "tasks": _tasks(plan)}
+        picked = {f: derived[f] if f in derived else plan[f] for f in fields if f in derived or f in plan}
+        return _dumps({"ok": True, "id": plan.get("id", plan_id), **picked})
 
     async def apply_plan(self, plan_id: str, plan_hash: str) -> str:
         status, plan = await self.runner.call("GET", f"/plans/{plan_id}")
         if status >= 400:
             return _result(status, plan)
+        if plan.get("status") == "superseded":
+            return _refuse(
+                f"Plan {plan_id} was replaced by plan {plan.get('superseded_by')}: apply that one, or propose this "
+                "one again. Nothing was applied.",
+                id=plan_id,
+                status="superseded",
+                superseded_by=plan.get("superseded_by"),
+            )
         if plan.get("status") != "checked":
             return _refuse("Only a rehearsed (checked) plan can be applied.", id=plan_id, status=plan.get("status"))
         if not _same_hash(plan_hash, plan.get("hash")):
@@ -295,18 +334,38 @@ class Actions:
         status, started = await self.runner.call("POST", f"/plans/{plan_id}/approve", {"hash": plan["hash"]})
         if status >= 400:
             return _result(status, started)
-        return await self._wait_for_apply(plan_id)
+        return await self._wait_while(plan_id, "applying", self.settings.plan_apply_wait_seconds)
 
-    async def _wait_for_apply(self, plan_id: str) -> str:
-        deadline = time.monotonic() + self.settings.plan_apply_timeout_seconds
-        while time.monotonic() < deadline:
+    async def _wait_while(self, plan_id: str, busy: str, seconds: float) -> str:
+        """Follow a plan for a short while; a plan still `busy` after that is returned as it is, never waited on."""
+        deadline = time.monotonic() + seconds
+        while True:
             status, plan = await self.runner.call("GET", f"/plans/{plan_id}")
             if status >= 400:
                 return _result(status, plan)
-            if plan.get("status") != "applying":
+            if plan.get("status") != busy:
                 return _dumps(_plan_summary(plan))
-            await self.sleep(self.settings.plan_poll_seconds)
-        return _refuse("Still running; check get_plan later.", id=plan_id, status="applying")
+            if time.monotonic() >= deadline:
+                break
+            await self.sleep(min(self.settings.plan_poll_seconds, max(0.0, deadline - time.monotonic())))
+        return _dumps(
+            {
+                "ok": True,
+                "id": plan_id,
+                "status": busy,
+                "next": (
+                    f"Still {busy}. Check it with get_plan(plan_id='{plan_id}', status_only=true) about every 30 "
+                    "seconds and tell the user how it ends. If it hangs, the user can stop it with cancel_plan."
+                ),
+            }
+        )
+
+    async def cancel_plan(self, plan_id: str) -> str:
+        status, plan = await self.runner.call("POST", f"/plans/{plan_id}/cancel")
+        if status >= 400:
+            return _result(status, plan)
+        # The runner kills the run in the background: follow it briefly until it reports cancelled.
+        return await self._wait_while(plan_id, "applying", min(15.0, self.settings.plan_apply_wait_seconds + 5))
 
     async def preview_rollback(self, plan_id: str) -> str:
         status, preview = await self.runner.call("GET", f"/plans/{plan_id}/rollback")
@@ -691,24 +750,42 @@ def build_server(settings: Settings, runner: RunnerClient, tokens: TokenStore, s
         return await actions.propose_plan(body)
 
     @tool(READ)
-    async def get_plan(plan_id: str) -> str:
+    async def get_plan(plan_id: str, status_only: bool = False, fields: Optional[list[str]] = None) -> str:
         """
-        Return the status and full report of a plan (rehearsal, apply, health checks, snapshots), and its
-        hash while it is rehearsed (checked) and can still be applied.
+        Return a plan: by default its full report (rehearsal, apply, health checks, snapshots) and its hash
+        while it is rehearsed (checked) and can still be applied. To follow a plan that is applying use
+        status_only=true (status, error, failure and a per-status task count with the failed tasks): it is a
+        few hundred bytes instead of the whole report. Task output (stdout/stderr) is in field 'tasks' for
+        debug tasks and tasks with `vars: {ib_show_output: true}` or tag ib_show_output.
         :param plan_id: Plan id returned by propose_plan.
+        :param status_only: Only status, error, failure and tasks_summary.
+        :param fields: Only these fields, e.g. ["status", "tasks"]. Ignored when status_only is true.
         """
-        return _bad_plan_id(plan_id) or await actions.get_plan(plan_id)
+        picked = list(STATUS_FIELDS) if status_only else fields
+        return _bad_plan_id(plan_id) or await actions.get_plan(plan_id, picked)
 
     @tool(WRITE)
     async def apply_plan(plan_id: str, hash: str) -> str:
         """
         Apply a rehearsed plan, exactly as rehearsed. Only call it when the user asks to apply that plan,
         after they saw its report. The user approves this call in the Claude Code permission prompt, which
-        shows the plan id and hash. Refused unless the plan is checked and the hash is the runner's.
+        shows the plan id and hash. Refused unless the plan is checked, recent, not replaced by a newer plan,
+        and the hash is the runner's. Returns within seconds: a plan still applying comes back with status
+        'applying'; follow it with get_plan(plan_id, status_only=true).
         :param plan_id: Plan id returned by propose_plan.
         :param hash: Plan hash returned by propose_plan or get_plan.
         """
         return _bad_plan_id(plan_id) or await actions.apply_plan(plan_id, hash)
+
+    @tool(WRITE)
+    async def cancel_plan(plan_id: str) -> str:
+        """
+        Stop a plan. A plan that is applying is killed together with its SSH sessions and ends 'cancelled'
+        (whatever it already changed stays changed: check the targets); a rehearsed plan can no longer be
+        applied. Only when the user asks to stop it, or a run hangs and the user agrees.
+        :param plan_id: Plan id returned by propose_plan.
+        """
+        return _bad_plan_id(plan_id) or await actions.cancel_plan(plan_id)
 
     @tool(READ)
     async def preview_rollback_plan(plan_id: str) -> str:

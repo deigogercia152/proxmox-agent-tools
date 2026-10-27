@@ -303,6 +303,7 @@ class PlanService:
             else:
                 staging.rename(final)
 
+        show = report.output_tasks(plays)
         code, raw = self._runner.run(final / "bundle", check=True)
         state = {
             "id": plan_id,
@@ -316,7 +317,8 @@ class PlanService:
             "snapshots": snapshots,
             "no_snapshot": no_snapshot,
             "doc": doc,
-            "check": report.parse(raw, check=True),
+            "check": report.parse(raw, check=True, show=set(show)),
+            "show_output": show,
             "check_exit_code": code,
             "status": "checked",
             "warnings": [FIREWALL_WARNING] if _FIREWALL.search(plan.playbook + "\n".join(plan.files.values())) else [],
@@ -455,7 +457,7 @@ class PlanService:
                 return
 
             code, raw = self._runner.run(root, check=False, cancel=cancel)
-            state["apply"] = report.parse(raw, check=False)
+            state["apply"] = report.parse(raw, check=False, show=set(state.get("show_output") or []))
             state["apply_exit_code"] = code
             if code == CANCELLED:
                 state.update(status="cancelled", error="Cancelled: the run was killed mid-way. Check the targets.")

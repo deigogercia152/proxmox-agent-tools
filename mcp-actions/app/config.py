@@ -2,6 +2,9 @@ import os
 from dataclasses import dataclass, field
 
 
+MAX_APPLY_WAIT_SECONDS = 60
+
+
 @dataclass(frozen=True)
 class Settings:
     api_key: str
@@ -13,6 +16,8 @@ class Settings:
     plan_check_timeout_seconds: int = 900
     plan_apply_timeout_seconds: int = 3600
     plan_poll_seconds: float = 5
+    # apply_plan waits this long for a quick plan, then returns status applying (never near the client's 300 s).
+    plan_apply_wait_seconds: float = 10
     # Host headers accepted on /mcp (DNS-rebinding protection); empty turns the check off.
     allowed_hosts: tuple[str, ...] = field(default=("localhost:*", "127.0.0.1:*", "mcp-actions:*"))
 
@@ -42,5 +47,6 @@ def load_settings() -> Settings:
         plan_check_timeout_seconds=_int("PLAN_CHECK_TIMEOUT_SECONDS", 900),
         plan_apply_timeout_seconds=_int("PLAN_APPLY_TIMEOUT_SECONDS", 3600),
         plan_poll_seconds=_float("PLAN_POLL_SECONDS", 5),
+        plan_apply_wait_seconds=min(_float("PLAN_APPLY_WAIT_SECONDS", 10), MAX_APPLY_WAIT_SECONDS),
         **({} if hosts is None else {"allowed_hosts": tuple(h.strip() for h in hosts.split(",") if h.strip())}),
     )
