@@ -19,7 +19,7 @@ from .docs.grants import GrantStore
 from .docs.history import VaultHistory
 from .docs.writer import NoteWriter
 from .enroll import router as enroll_router
-from .enroll.service import EnrollService, git_commit, guest_file_reader
+from .enroll.service import EnrollService, creation_fingerprints, git_commit, guest_addresses, guest_file_reader
 from .inventory.targets import Inventory
 from .plans import router as plans_router
 from .plans.ansible_cli import AnsibleCli
@@ -77,6 +77,8 @@ def build_enroll(settings: Settings, actions: ActionService, api) -> EnrollServi
         protected_vmids=settings.policy.protected_vmids,
         protected_addresses=settings.management_addresses,
         commit=git_commit(settings.iac_dir),
+        addresses=guest_addresses(api),
+        creation_fingerprints=creation_fingerprints(api),
     )
 
 

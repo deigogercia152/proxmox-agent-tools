@@ -180,3 +180,15 @@ def test_tools_are_split_into_previews_and_executing_actions(h):
         assert {action, f"preview_{action}"} <= names
     assert {"preview_doc_note", "create_doc_note", "update_doc_note"} <= names
     assert {"get_proxmox_policy", "propose_plan", "get_plan", "apply_plan", "preview_rollback_plan", "rollback_plan"} <= names
+
+
+def test_create_lxc_sends_the_extras_only_when_given(h):
+    h.runner.responses[("POST", "/proxmox/lxc")] = (200, {"plan": {"vmid": 1002}})
+    base = {"hostname": "guest-nw", "template": "t", "storage": "local-lvm", "bridge": "vmbr1"}
+    h.call("preview_create_lxc", **base)
+    h.call("preview_create_lxc", **base, extra_nets=[{"bridge": "vmbr2"}], features=["nesting"],
+           devices=[{"path": "/dev/net/tun"}], timezone="Europe/Madrid", onboot=True)  # fmt: skip
+    plain, extended = h.runner.bodies("POST", "/proxmox/lxc")
+    assert not {"extra_nets", "features", "devices", "timezone", "onboot", "nameservers", "mounts"} & set(plain)
+    assert extended["features"] == ["nesting"] and extended["devices"] == [{"path": "/dev/net/tun"}]
+    assert extended["timezone"] == "Europe/Madrid" and extended["onboot"] is True

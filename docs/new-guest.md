@@ -51,3 +51,12 @@ To run the manual bootstrap or `ansible-playbook` on an enrolled guest, pass bot
 - The runner injects the first `MANAGEMENT_ADDRESSES` entry as `ib_management_address`. Keep it equal to the inventory value, or re-applying `ib_access` rewrites `from=` and locks the runner out.
 - `baseline` refuses LXCs reached through the host (`pct`): they always connect as root.
 - Re-enrolling a guest at a new address leaves its old `known_hosts` line behind.
+
+
+## One-call LXC (2026-10-27)
+
+`create_lxc` takes `extra_nets`, `features`, `devices`, `timezone`, `nameservers` and `onboot`, so a container like `guest-nw` (a second NIC on `vmbr2`, `/dev/net/tun`, nesting, Europe/Madrid, start on boot) is created in one call instead of a temporary `vmbr1` NIC plus a host plan. Each extra is checked against the policy: bridges from `ALLOWED_BRIDGES`, features from `LXC_ALLOWED_FEATURES`, devices from `LXC_ALLOWED_DEVICES`. Both lists are empty by default, so nothing changes until you fill them. Bind mounts are refused: Proxmox lets only `root@pam` set them, so they still need a phased host plan. Proxmox may also refuse some features or devices to an API token; its error is returned as is.
+
+The container gets no root password: enter it with `pct enter <vmid>` on the host, or over SSH with the runner's key once enrolled.
+
+Then `enroll_guest(name, vmid, address="auto")` reads the container's address from Proxmox and compares its host key with the fingerprints Proxmox logged when it created the container (`vzcreate` task). A key that is not among them is refused; with no log, the result says to compare it on the console. Then one plan with `ib_access`, `baseline` and, for fixed DNS on DHCP, `ib_dns`.

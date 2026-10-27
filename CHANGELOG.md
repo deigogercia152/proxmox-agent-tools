@@ -16,6 +16,11 @@ Formato: una entrada por cambio visible para quien opera el runner. Lo más nuev
 - `doc_mode` (`auto`, `create`, `update`, `append_section`) y `doc_on_failure` para la nota del plan.
 - El resultado del plan incluye `stdout`/`stderr` (truncados a 2000 caracteres y redactados) de las tareas `debug` y de las marcadas con `vars: {ib_show_output: true}` o la etiqueta `ib_show_output`.
 
+### Ciclo de vida de los LXC
+- `create_lxc` acepta `extra_nets`, `features`, `devices`, `timezone`, `nameservers` y `onboot`, validados contra la política. Las listas nuevas `LXC_ALLOWED_FEATURES` y `LXC_ALLOWED_DEVICES` están vacías por defecto: con la configuración actual todo extra se rechaza. `mounts` se rechaza explicando por qué (solo `root@pam`).
+- El resultado de `create_lxc` avisa de que no hay contraseña de root y de cómo entrar.
+- `enroll_guest(address="auto")` descubre la IP y compara la huella con la del log `vzcreate`; si no coincide, rechaza el alta.
+
 ### Roles gestionados
 - `ib_access` y `baseline` recargan ssh con `systemctl try-reload-or-restart ssh.service`: ya no fallan en Debian 13 con `ssh.socket`.
 - Nuevo rol `ib_dns`: DNS fijos en un guest con DHCP (`supersede` en dhclient, `resolv.conf` inmediato y `.pve-ignore.resolv.conf` en LXC).

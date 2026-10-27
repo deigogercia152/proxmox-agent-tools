@@ -28,12 +28,50 @@ class _Sizing(BaseModel):
     dry_run: bool = Field(False, description="Validate and return the plan without executing it.")
 
 
+class ExtraNet(BaseModel):
+    bridge: str = Field(..., max_length=32)
+    ip: str = "dhcp"
+    gateway: str | None = None
+    firewall: bool = True
+
+    @field_validator("ip")
+    @classmethod
+    def _ip(cls, value: str) -> str:
+        return _check_ip(value)
+
+    @field_validator("gateway")
+    @classmethod
+    def _gateway(cls, value: str | None) -> str | None:
+        return _check_gateway(value)
+
+
+class LxcDevice(BaseModel):
+    path: str = Field(..., pattern=r"^/dev/[A-Za-z0-9/_-]{1,64}$")
+    gid: int | None = Field(None, ge=0, le=65535)
+    mode: str | None = Field(None, pattern=r"^0?[0-7]{3}$")
+
+
 class CreateLxc(_Sizing):
     hostname: str = Field(..., pattern=_HOSTNAME)
     template: str = Field(..., max_length=255)
     ip: str = Field("dhcp", description="'dhcp' or an IPv4 CIDR such as 192.168.20.15/24.")
     gateway: str | None = None
     start: bool = True
+    # Everything below is optional and checked against the policy (LXC_ALLOWED_*, ALLOWED_BRIDGES).
+    extra_nets: list[ExtraNet] = Field(default_factory=list, max_length=3)
+    features: list[str] = Field(default_factory=list, max_length=4)
+    devices: list[LxcDevice] = Field(default_factory=list, max_length=4)
+    timezone: str | None = Field(None, pattern=r"^(host|[A-Za-z_]+(/[A-Za-z0-9_+-]+){0,2}|UTC)$")
+    nameservers: list[str] = Field(default_factory=list, max_length=3)
+    onboot: bool | None = None
+    mounts: list[str] = Field(default_factory=list, max_length=4)
+
+    @field_validator("nameservers")
+    @classmethod
+    def _nameservers(cls, value: list[str]) -> list[str]:
+        for server in value:
+            ipaddress.IPv4Address(server)
+        return value
 
     @field_validator("ip")
     @classmethod

@@ -135,6 +135,8 @@ class ActionService:
             "max_cores": p.max_cores,
             "max_memory_mb": p.max_memory_mb,
             "max_disk_gb": p.max_disk_gb,
+            "lxc_features": list(p.lxc_features),
+            "lxc_devices": list(p.lxc_devices),
         }
 
     def guests(self) -> list[dict[str, Any]]:
@@ -188,11 +190,51 @@ class ActionService:
             "pool": self._policy.pool,
             "start": int(req.start),
         }
+        params |= self._lxc_extras(req)
         key = self._ssh_public_key().strip() if self._ssh_public_key else ""
         if key:
             # root's key, so the container can be enrolled over its own SSH (ib_connection: ssh).
             params["ssh-public-keys"] = key
-        return self._run("create_lxc", params, req.dry_run, lambda: self._writer.create_lxc(self._policy.node, params))
+        result = self._run("create_lxc", params, req.dry_run, lambda: self._writer.create_lxc(self._policy.node, params))
+        result["notes"] = [
+            "No root password is set: log in with `pct enter <vmid>` on the Proxmox host, or over SSH with the "
+            "runner's key once it is enrolled. Set one yourself with `pct exec <vmid> -- passwd` if you need it."
+        ]
+        return result
+
+    def _lxc_extras(self, req: CreateLxc) -> dict[str, Any]:
+        """The optional create_lxc settings, each checked against the policy, as Proxmox parameters."""
+        p = self._policy
+        errors, extra = [], {}
+        if req.mounts:
+            errors.append(
+                "mounts are not supported: Proxmox lets only root@pam set bind mounts, not the runner's API token. "
+                "Add them with a phased host plan (pct set <vmid> -mp0 ...) after creating the container."
+            )
+        for i, nic in enumerate(req.extra_nets, start=1):
+            if nic.bridge not in p.bridges:
+                errors.append(f"extra_nets[{i - 1}]: bridge {nic.bridge} is not allowed (ALLOWED_BRIDGES: {list(p.bridges)})")
+            value = f"name=eth{i},bridge={nic.bridge},ip={nic.ip}" + (f",gw={nic.gateway}" if nic.gateway else "")
+            extra[f"net{i}"] = value + (",firewall=1" if nic.firewall else "")
+        bad = sorted(set(req.features) - set(p.lxc_features))
+        if bad:
+            errors.append(f"features {bad} are not allowed (LXC_ALLOWED_FEATURES: {list(p.lxc_features) or 'none'})")
+        elif req.features:
+            extra["features"] = ",".join(f"{f}=1" for f in sorted(set(req.features)))
+        for i, dev in enumerate(req.devices):
+            if dev.path not in p.lxc_devices:
+                errors.append(f"device {dev.path} is not allowed (LXC_ALLOWED_DEVICES: {list(p.lxc_devices) or 'none'})")
+                continue
+            extra[f"dev{i}"] = dev.path + (f",gid={dev.gid}" if dev.gid is not None else "") + (f",mode={dev.mode}" if dev.mode else "")
+        if errors:
+            raise PolicyViolation("; ".join(errors))
+        if req.timezone:
+            extra["timezone"] = req.timezone
+        if req.nameservers:
+            extra["nameserver"] = " ".join(req.nameservers)
+        if req.onboot is not None:
+            extra["onboot"] = int(req.onboot)
+        return extra
 
     def create_vm(self, req: CreateVm) -> dict[str, Any]:
         self._check_sizing(req)

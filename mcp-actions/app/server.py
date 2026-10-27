@@ -102,7 +102,7 @@ def _same_hash(given: str, expected: Any) -> bool:
 # --- Request bodies: one builder per action, shared by preview and execute ----------------------------
 
 
-def _lxc(hostname, template, storage, bridge, cores, memory_mb, disk_gb, ip, gateway, start) -> tuple[str, dict]:
+def _lxc(hostname, template, storage, bridge, cores, memory_mb, disk_gb, ip, gateway, start, **extras) -> tuple[str, dict]:
     body = {
         "hostname": hostname,
         "template": template,
@@ -115,6 +115,8 @@ def _lxc(hostname, template, storage, bridge, cores, memory_mb, disk_gb, ip, gat
         "gateway": gateway or None,
         "start": start,
     }
+    # Optional extras only when given: a plain request stays exactly as before.
+    body.update({k: v for k, v in extras.items() if v not in (None, [], "")})
     return "/proxmox/lxc", body
 
 
@@ -626,6 +628,13 @@ def build_server(settings: Settings, runner: RunnerClient, tokens: TokenStore, s
         ip: str = "dhcp",
         gateway: str = "",
         start: bool = True,
+        extra_nets: Optional[list[dict]] = None,
+        features: Optional[list[str]] = None,
+        devices: Optional[list[dict]] = None,
+        timezone: str = "",
+        nameservers: Optional[list[str]] = None,
+        onboot: Optional[bool] = None,
+        mounts: Optional[list[str]] = None,
     ) -> str:
         """
         Dry run of create_lxc: returns the plan validated by the runner (including the VMID it will use)
@@ -639,9 +648,20 @@ def build_server(settings: Settings, runner: RunnerClient, tokens: TokenStore, s
         :param disk_gb: Root disk size in GB.
         :param ip: 'dhcp' or a CIDR like 192.168.20.15/24.
         :param gateway: Gateway IP when ip is static, empty otherwise.
-        :param start: Start the container after creating it.
+        :param start: Start the container after creating it. Set false when a host plan must still change it.
+        :param extra_nets: More NICs, e.g. [{"bridge": "vmbr2", "ip": "192.168.50.1/24", "gateway": "", "firewall": true}] (eth1...). Bridges from the policy.
+        :param features: e.g. ["nesting"]. Only those in the policy's lxc_features.
+        :param devices: Device passthrough, e.g. [{"path": "/dev/net/tun"}] or [{"path": "/dev/dri/renderD128", "gid": 993}]. Only the policy's lxc_devices.
+        :param timezone: e.g. 'Europe/Madrid' or 'host' (Debian templates default to UTC).
+        :param nameservers: DNS servers for the container. With DHCP, dhclient overrides them: use the ib_dns role.
+        :param onboot: Start with the host.
+        :param mounts: Not supported (bind mounts need root@pam): the runner explains how to add them.
         """
-        path, body = _lxc(hostname, template, storage, bridge, cores, memory_mb, disk_gb, ip, gateway, start)
+        path, body = _lxc(
+            hostname, template, storage, bridge, cores, memory_mb, disk_gb, ip, gateway, start,
+            extra_nets=extra_nets, features=features, devices=devices, timezone=timezone,
+            nameservers=nameservers, onboot=onboot, mounts=mounts,
+        )  # fmt: skip
         return await actions.preview_action("create_lxc", path, body)
 
     @tool(WRITE)
@@ -657,6 +677,13 @@ def build_server(settings: Settings, runner: RunnerClient, tokens: TokenStore, s
         ip: str = "dhcp",
         gateway: str = "",
         start: bool = True,
+        extra_nets: Optional[list[dict]] = None,
+        features: Optional[list[str]] = None,
+        devices: Optional[list[dict]] = None,
+        timezone: str = "",
+        nameservers: Optional[list[str]] = None,
+        onboot: Optional[bool] = None,
+        mounts: Optional[list[str]] = None,
     ) -> str:
         """
         Create an unprivileged LXC container in the AI pool, exactly as previewed. Call preview_create_lxc
@@ -664,7 +691,11 @@ def build_server(settings: Settings, runner: RunnerClient, tokens: TokenStore, s
         permission prompt. The VMID shown in the preview is the one created.
         :param token: Token returned by preview_create_lxc for these same arguments.
         """
-        path, body = _lxc(hostname, template, storage, bridge, cores, memory_mb, disk_gb, ip, gateway, start)
+        path, body = _lxc(
+            hostname, template, storage, bridge, cores, memory_mb, disk_gb, ip, gateway, start,
+            extra_nets=extra_nets, features=features, devices=devices, timezone=timezone,
+            nameservers=nameservers, onboot=onboot, mounts=mounts,
+        )  # fmt: skip
         return await actions.execute_action("create_lxc", path, body, token)
 
     # --- create_vm -------------------------------------------------------------------------------------
@@ -787,8 +818,10 @@ def build_server(settings: Settings, runner: RunnerClient, tokens: TokenStore, s
         a guest from a template (wait until it has booted and has its address).
         :param name: Target name, e.g. 'vault'.
         :param vmid: VMID of the guest.
-        :param address: IPv4 the runner connects to. Required for a VM; for an LXC, omit it to read it
-                        through the Proxmox host instead of its own SSH.
+        :param address: IPv4 the runner connects to, or 'auto' to take the guest's address from Proxmox (LXC
+                        interfaces, VM guest agent); for an LXC created by create_lxc the host key is then compared
+                        with the one Proxmox logged when creating it. Required for a VM; for an LXC, omit it to read
+                        it through the Proxmox host instead of its own SSH.
         :param groups: Comma-separated inventory groups, e.g. 'vms,docker'.
         :param read_user: SSH user for diagnostics; empty for the default of a new guest (agent).
         :param write_user: SSH user for plans; empty for the default of a new guest (agent on a VM, root on a new LXC).
