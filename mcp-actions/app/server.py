@@ -386,6 +386,53 @@ class Actions:
                 return _result(status, grant)
         return _result(*await self.runner.call(method, "/docs/notes", {**body, "chat_id": chat_id}))
 
+    # --- Note moves -----------------------------------------------------------------------------------
+
+    async def preview_moves(self, action: str, request: dict, message: str) -> str:
+        status, preview = await self.runner.call("POST", "/docs/moves/preview", request)
+        if status >= 400:
+            return _result(status, preview)
+        moves = [{"src": m["src"], "dst": m["dst"]} for m in preview.get("moves", [])]
+        body = {"moves": moves, "message": message}
+        view = {k: preview.get(k) for k in ("moves", "rewrites", "folders")}
+        guidelines = bool(preview.get("needs_diff_confirmation"))
+        token = self.tokens.issue(canonical(action, "/docs/moves", body), view, payload={**body, "guidelines": guidelines})
+        return _dumps(
+            {
+                "ok": True,
+                "moves": moves,
+                "links_rewritten": [{k: r[k] for k in ("note", "links")} for r in preview.get("rewrites", [])],
+                "guidelines": guidelines,
+                "token": token,
+                "expires_in_seconds": int(self.tokens.ttl_seconds),
+                "next": (
+                    "Show the user the moves and the notes whose links change, then call "
+                    f"{action}(token). Nothing is deleted; everything moves in one history commit."
+                ),
+            }
+        )
+
+    async def execute_moves(self, action: str, token: str) -> str:
+        stored = self.tokens.payload(token) or {}
+        body = {"moves": stored.get("moves"), "message": stored.get("message", "")}
+        approved, error = self.tokens.consume(token, canonical(action, "/docs/moves", body))
+        if approved is None:
+            return _refuse(error)
+        status, preview = await self.runner.call("POST", "/docs/moves/preview", {"moves": body["moves"]})
+        if status >= 400:
+            return _result(status, preview)
+        if {k: preview.get(k) for k in ("moves", "rewrites", "folders")} != approved.result:
+            return _refuse("Notes changed since the preview; nothing was moved. Preview again.")
+        chat_id = self.settings.chat_id
+        if any(f != "buenas-practicas" for f in approved.result.get("folders") or []):
+            status, grant = await self.runner.call(
+                "POST", "/docs/grants", {"chat_id": chat_id, "hours": self.settings.doc_grant_hours}
+            )
+            if status >= 400:
+                return _result(status, grant)
+        request = {**body, "chat_id": chat_id, "confirmed": bool(stored.get("guidelines"))}
+        return _result(*await self.runner.call("POST", "/docs/moves", request))
+
     # --- Plans ----------------------------------------------------------------------------------------
 
     async def propose_plan(self, body: dict) -> str:
@@ -866,6 +913,55 @@ def build_server(settings: Settings, runner: RunnerClient, tokens: TokenStore, s
         :param token: Token returned by preview_doc_batch.
         """
         return await actions.apply_doc_batch(token)
+
+    # --- Note moves and archive ------------------------------------------------------------------------
+
+    @tool(READ)
+    async def preview_move_notes(moves: list[dict], message: str = "") -> str:
+        """
+        Dry run of moving or renaming vault notes (up to 100): checks every move (source exists, destination
+        free, no destination name shared with another note, since [[name]] links resolve by name) and lists
+        every note whose links would be rewritten. Returns one token valid 15 minutes. Nothing changes.
+        Then call move_notes(token).
+        :param moves: List of {"src": "<vault path>", "dst": "<new vault path>"}, e.g. [{"src": "documentacion/maquinas/1001.md", "dst": "documentacion/maquinas/1001 - jellyfin.md"}].
+        :param message: One line for the history commit.
+        """
+        if not moves or not all(isinstance(m, dict) and isinstance(m.get("src"), str) and isinstance(m.get("dst"), str) for m in moves):
+            return _refuse("moves is a list of {\"src\", \"dst\"} vault paths.")
+        request = {"moves": [{"src": m["src"], "dst": m["dst"]} for m in moves]}
+        return await actions.preview_moves("move_notes", request, message)
+
+    @tool(WRITE)
+    async def move_notes(token: str) -> str:
+        """
+        Move or rename the notes previewed by preview_move_notes and rewrite every [[link]] and canvas file
+        reference to them ([[x]], [[x|alias]], [[x#heading]], ![[x]], [[folder/x]]): all or nothing, one
+        history commit, nothing deleted. Markdown links [text](x.md) are not rewritten. The user approves it.
+        :param token: Token returned by preview_move_notes.
+        """
+        return await actions.execute_moves("move_notes", token)
+
+    @tool(READ)
+    async def preview_archive_notes(notes: list[str], message: str = "") -> str:
+        """
+        Dry run of archiving notes: each goes to documentacion/archivo/<today>/<its original path>, never
+        deleted, with the links to it rewritten. Returns the destinations and one token. Then call
+        archive_notes(token).
+        :param notes: Vault paths of the notes to archive.
+        :param message: One line for the history commit.
+        """
+        if not notes or not all(isinstance(n, str) for n in notes):
+            return _refuse("notes is a list of vault paths.")
+        return await actions.preview_moves("archive_notes", {"archive": notes}, message)
+
+    @tool(WRITE)
+    async def archive_notes(token: str) -> str:
+        """
+        Archive the notes previewed by preview_archive_notes: move them to documentacion/archivo/<date>/, all
+        or nothing, one history commit, nothing deleted. The user approves it.
+        :param token: Token returned by preview_archive_notes.
+        """
+        return await actions.execute_moves("archive_notes", token)
 
     # --- Ansible plans ---------------------------------------------------------------------------------
 

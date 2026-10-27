@@ -29,6 +29,11 @@ Formato: una entrada por cambio visible para quien opera el runner. Lo más nuev
 - `runner_status`, `vault_sync_status` y `vault_sync_now` (runner: `GET /status`, `POST /vault/sync`). Script `scripts/vault-sync.sh` y unidad `vault-sync.path` opcionales (docs/deploy.md).
 - **Despliegue:** `file_owner`, `list_dir`, `user_id`, `tls_check` y el nuevo `http_check` corren en el target: hay que reinstalar `ib-diag` aplicando el rol `ib_access` en cada target.
 
+### Mover y archivar notas
+- `preview_move_notes([{src, dst}])` → `move_notes(token)` y `preview_archive_notes([...])` → `archive_notes(token)` (runner: `POST /docs/moves/preview` y `/docs/moves`). Todo o nada, un commit, sin borrado.
+- Reescribe `[[x]]`, `[[x|alias]]`, `[[x#sec]]`, `![[x]]`, `[[carpeta/x]]` y los `file` de los `.canvas`. Rechaza un destino con el mismo nombre que otra nota. No reescribe enlaces markdown `[texto](x.md)`.
+- Archivar lleva a `documentacion/archivo/AAAA-MM-DD/<ruta original>`, dentro de una carpeta que sí se sincroniza.
+
 ### Claude Code
 - Hook `PreToolUse` `claude/.claude/hooks/auto-approve-docs.py`: aprueba sin preguntar las notas de `documentacion/` que el servidor marcó limpias y pregunta por todo lo demás (siempre por `buenas-practicas/`). Registro en `~/.claude/logs/doc-approvals.log`. La imagen instala `python3-minimal`.
 - `create_doc_note` y `update_doc_note` salen de la lista `ask` (si estuvieran, Claude Code preguntaría aunque el hook diga `allow`); `preview_doc_batch` pasa a `allow`.

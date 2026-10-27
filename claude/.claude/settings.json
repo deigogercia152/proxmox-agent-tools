@@ -21,6 +21,8 @@
       "mcp__infra-actions__vault_sync_now",
       "mcp__infra-actions__preview_doc_note",
       "mcp__infra-actions__preview_doc_batch",
+      "mcp__infra-actions__preview_move_notes",
+      "mcp__infra-actions__preview_archive_notes",
       "mcp__infra-actions__preview_create_lxc",
       "mcp__infra-actions__preview_create_vm",
       "mcp__infra-actions__preview_set_guest_options",
@@ -31,6 +33,8 @@
       "mcp__infra-actions__get_plan"
     ],
     "ask": [
+      "mcp__infra-actions__move_notes",
+      "mcp__infra-actions__archive_notes",
       "mcp__infra-actions__create_lxc",
       "mcp__infra-actions__create_vm",
       "mcp__infra-actions__set_guest_options",
