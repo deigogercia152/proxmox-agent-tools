@@ -18,7 +18,11 @@ class HealthCheck(BaseModel):
 
 class ProposePlan(BaseModel):
     title: str = Field(..., min_length=3, max_length=120)
-    playbook: str = Field(..., min_length=1, max_length=200_000)
+    # The whole playbook, or empty with `patch` (a unified diff over the playbook of `revises`).
+    playbook: str = Field("", max_length=200_000)
+    patch: str | None = Field(None, max_length=200_000)
+    doc_mode: str = Field("auto", pattern=r"^(auto|create|update|append_section)$")
+    doc_on_failure: bool = False
     files: dict[str, str] = Field(default_factory=dict, max_length=50)
     doc_note: str | None = Field(None, max_length=512)
     doc_content: str | None = Field(None, max_length=200_000)

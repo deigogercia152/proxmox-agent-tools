@@ -12,6 +12,8 @@ Formato: una entrada por cambio visible para quien opera el runner. Lo más nuev
 - Bloqueo por target: un plan colgado en `guest-nw` ya no bloquea uno en `media`. Un plan de host sigue esperando a todos. `GET /plans/active` lista los planes en curso y sus targets.
 - `apply` rechaza un plan reemplazado (dice qué plan lo sustituyó) y un ensayo de más de `PLAN_MAX_AGE_HOURS` (24); el informe marca el plan como antiguo.
 - Aviso en el informe si el playbook toca nftables, iptables, ufw o firewalld.
+- `propose_plan(patch=..., revises=X)`: diff unificado sobre el playbook de X en vez del playbook entero; hereda sus ficheros.
+- `doc_mode` (`auto`, `create`, `update`, `append_section`) y `doc_on_failure` para la nota del plan.
 - El resultado del plan incluye `stdout`/`stderr` (truncados a 2000 caracteres y redactados) de las tareas `debug` y de las marcadas con `vars: {ib_show_output: true}` o la etiqueta `ib_show_output`.
 
 ### Roles gestionados

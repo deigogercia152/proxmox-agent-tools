@@ -968,13 +968,16 @@ def build_server(settings: Settings, runner: RunnerClient, tokens: TokenStore, s
     @tool(READ)
     async def propose_plan(
         title: str,
-        playbook: str,
+        playbook: str = "",
         files_json: str = "{}",
         doc_note: str = "",
         doc_content: str = "",
         phase: str = "",
         revises: str = "",
         health_checks_json: str = "[]",
+        patch: str = "",
+        doc_mode: str = "auto",
+        doc_on_failure: bool = False,
     ) -> str:
         """
         Propose an Ansible playbook. The runner rehearses it (--check --diff) and returns its full rehearsal
@@ -988,15 +991,20 @@ def build_server(settings: Settings, runner: RunnerClient, tokens: TokenStore, s
         check_mode: false, absolute src paths. The rehearsal changes nothing, so a task that needs an earlier
         one (start a service whose package an earlier task installs) fails in it: guard only those tasks with
         `when: not ansible_check_mode`; the report lists them as skipped. If the user rejects it, ask what to
-        change and propose a new version with revises=<previous id>.
+        change and propose a new version with revises=<previous id>; for a small change send only `patch`
+        (a unified diff over the previous playbook) instead of the whole playbook again. Proposing with
+        revises invalidates the previous plan.
         :param title: Short title, e.g. 'Deploy Vaultwarden on media'.
-        :param playbook: The playbook YAML (a list of plays). hosts must be targets from list_targets.
+        :param playbook: The playbook YAML (a list of plays). hosts must be targets from list_targets. Empty with patch.
         :param files_json: JSON object {"files/<name>": "<content>"} with templates/files the playbook uses.
         :param doc_note: Documentation note to write after a successful apply, e.g. 'documentacion/services/vaultwarden.md'.
         :param doc_content: Full content of that note.
         :param phase: Required when a play targets the Proxmox host: 'n/m', e.g. '1/3'.
         :param revises: Id of the plan this one replaces, if any.
         :param health_checks_json: JSON list of {"target", "port", "path", "expect_status", "host"} checked after apply; "host" is one of the target's own IPv4 addresses when the service is not on 127.0.0.1.
+        :param patch: Unified diff (---/+++/@@ hunks) over the playbook of plan `revises`. Its files are kept unless files_json gives new ones.
+        :param doc_mode: auto (create, or replace the note seen at the rehearsal), create, update, or append_section (add doc_content at the end of the note, e.g. one line of its Historial, without resending the note).
+        :param doc_on_failure: Also write the note if the apply fails, times out or is cancelled.
         """
         try:
             files = json.loads(files_json or "{}")
@@ -1013,6 +1021,13 @@ def build_server(settings: Settings, runner: RunnerClient, tokens: TokenStore, s
             "revises": revises or None,
             "health_checks": checks,
         }
+        # New options only when used: the request for an ordinary plan stays exactly as before.
+        if patch:
+            body["patch"] = patch
+        if doc_mode != "auto":
+            body["doc_mode"] = doc_mode
+        if doc_on_failure:
+            body["doc_on_failure"] = True
         return await actions.propose_plan(body)
 
     @tool(READ)

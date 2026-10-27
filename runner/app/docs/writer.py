@@ -253,6 +253,11 @@ class NoteWriter:
         summary = message or f"docs: batch of {len(results)} notes"
         return {"notes": results, **self._after(notes, summary, author)}
 
+    def current(self, note: str) -> bytes | None:
+        """The note's bytes, or None if it does not exist."""
+        path = self._target(note)
+        return path.read_bytes() if path.is_file() else None
+
     def preview(self, note: str, content: str) -> dict:
         """Validate a write and return the unified diff against the current note, without writing."""
         path = self._target(note)

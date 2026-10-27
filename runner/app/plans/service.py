@@ -10,6 +10,7 @@ that times out or is cancelled is killed with its ssh children and frees its tar
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -17,7 +18,7 @@ import shutil
 import threading
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
@@ -27,6 +28,7 @@ from ..inventory.targets import Inventory, Target
 from . import bundle, report
 from .ansible_cli import CANCELLED, TIMED_OUT, PlaybookRunner
 from .filter import PlanFilter
+from .patch import PatchError, apply_patch
 from .secrets import SecretError, SecretStore
 
 
@@ -77,6 +79,18 @@ class PlanInput:
     phase: str | None = None
     revises: str | None = None
     health_checks: list[dict[str, Any]] = field(default_factory=list)
+    # auto: create, or replace the version seen at the rehearsal; create/update: insist on one;
+    # append_section: add doc_content at the end of the note as it is at apply time.
+    doc_mode: str = "auto"
+    # Write the documentation note even when the apply fails, times out or is cancelled.
+    doc_on_failure: bool = False
+    # Unified diff over the playbook of plan `revises`, instead of the whole playbook.
+    patch: str | None = None
+
+
+DOC_MODES = ("auto", "create", "update", "append_section")
+# Written by the runner into every bundle; everything else in it came from the plan's files.
+_RUNNER_ENTRIES = {"playbook.yml", "ansible.cfg", "inventory.yml", "secrets.yml", "plan.json", "roles", bundle.MANAGED_DIR}
 
 
 # A firewall reload on the target Ansible is connected to can drop that very SSH session.
@@ -96,6 +110,10 @@ def _yaml(text: str) -> Any:
         return yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise PlanRejected([f"The playbook is not valid YAML: {exc}"]) from exc
+
+
+def _appended(current: str, section: str) -> str:
+    return current.rstrip("\n") + "\n\n" + section.strip("\n") + "\n"
 
 
 class PlanService:
@@ -221,7 +239,80 @@ class PlanService:
         chosen = {t.name for t in targets if "all" in patterns or t.name in patterns or set(t.groups) & patterns}
         return [t for t in targets if t.name in chosen and t.name in names]
 
+    def _patched(self, plan: PlanInput) -> PlanInput:
+        """The full plan a `patch` describes: the previous playbook patched, and its files unless new ones are given."""
+        if plan.playbook.strip():
+            raise PlanRejected(["Give either playbook or patch, not both."])
+        if not plan.revises:
+            raise PlanRejected(["A patch applies to the plan named in revises; set revises=<previous plan id>."])
+        try:
+            root = self._state_path(plan.revises).parent / "bundle"
+        except PlanNotFound as exc:
+            raise PlanRejected([str(exc)]) from exc
+        if not (root / "playbook.yml").is_file():
+            raise PlanRejected([f"Plan {plan.revises} has no playbook to patch; send the whole playbook."])
+        try:
+            playbook = apply_patch((root / "playbook.yml").read_text(encoding="utf-8"), plan.patch or "")
+        except PatchError as exc:
+            raise PlanRejected([str(exc)]) from exc
+        files = plan.files
+        if not files:
+            files = {
+                p.relative_to(root).as_posix(): p.read_text(encoding="utf-8")
+                for p in sorted(root.rglob("*"))
+                if p.is_file() and p.relative_to(root).parts[0] not in _RUNNER_ENTRIES
+            }
+        return replace(plan, playbook=playbook, files=files, patch=None)
+
+    def _doc_preview(self, plan: PlanInput) -> dict[str, Any] | None:
+        if not plan.doc_note:
+            return None
+        if plan.doc_mode not in DOC_MODES:
+            raise PlanRejected([f"doc_mode must be one of: {', '.join(DOC_MODES)}."])
+        try:
+            if self._notes.folder_of(plan.doc_note) != self._docs_folder:
+                raise PlanRejected([f"The plan's documentation note must be under {self._docs_folder}/."])
+            current = self._notes.current(plan.doc_note)
+            if plan.doc_mode == "create" and current is not None:
+                raise PlanRejected([f"doc_mode create: {plan.doc_note} already exists; use update or append_section."])
+            if plan.doc_mode == "update" and current is None:
+                raise PlanRejected([f"doc_mode update: {plan.doc_note} does not exist; use create."])
+            content = plan.doc_content or ""
+            if plan.doc_mode == "append_section" and current is not None:
+                content = _appended(current.decode("utf-8", errors="replace"), content)
+            preview = self._notes.preview(plan.doc_note, content)
+        except NoteError as exc:
+            raise PlanRejected([str(exc)]) from exc
+        doc = {"file": preview["file"], "diff": preview["diff"], "base_sha256": preview["current_sha256"]}
+        if plan.doc_mode != "auto":
+            doc["mode"] = plan.doc_mode
+        if plan.doc_on_failure:
+            doc["on_failure"] = True
+        return doc
+
+    def _write_doc(self, plan_id: str, state: dict[str, Any], doc: dict[str, Any]) -> None:
+        author = f"plan {plan_id}"
+        try:
+            if doc.get("mode") == "append_section":
+                current = self._notes.current(doc["note"])
+                if current is None:
+                    state["doc_result"] = self._notes.create(doc["note"], doc["content"], author=author)
+                else:
+                    text = _appended(current.decode("utf-8", errors="replace"), doc["content"])
+                    sha = hashlib.sha256(current).hexdigest()
+                    state["doc_result"] = self._notes.update(doc["note"], text, sha, author=author)
+            elif state["doc"]["base_sha256"]:
+                state["doc_result"] = self._notes.update(doc["note"], doc["content"], state["doc"]["base_sha256"], author=author)
+            else:
+                state["doc_result"] = self._notes.create(doc["note"], doc["content"], author=author)
+        except NoteError as exc:
+            state["doc_result"] = {"error": str(exc)}
+
     def propose(self, plan: PlanInput) -> dict[str, Any]:
+        if plan.patch:
+            plan = self._patched(plan)
+        elif not plan.playbook.strip():
+            raise PlanRejected(["The plan needs a playbook (or a patch with revises)."])
         plays = self._parse(plan.playbook)
         inv = self._inventory()
         allowed = self._allowed(inv)
@@ -248,15 +339,7 @@ class PlanService:
         if tier == "host" and not (plan.phase and "/" in plan.phase):
             raise PlanRejected(["Plans that change the Proxmox host must be phased: set phase like '1/3'."])
 
-        doc = None
-        if plan.doc_note:
-            try:
-                if self._notes.folder_of(plan.doc_note) != self._docs_folder:
-                    raise PlanRejected([f"The plan's documentation note must be under {self._docs_folder}/."])
-                preview = self._notes.preview(plan.doc_note, plan.doc_content or "")
-            except NoteError as exc:
-                raise PlanRejected([str(exc)]) from exc
-            doc = {"file": preview["file"], "diff": preview["diff"], "base_sha256": preview["current_sha256"]}
+        doc = self._doc_preview(plan)
 
         try:
             secrets_text, created = self._secrets.ensure(checked.secrets)
@@ -268,7 +351,14 @@ class PlanService:
             "title": plan.title,
             "phase": plan.phase,
             "targets": [t.name for t in targets],
-            "doc": {"note": plan.doc_note, "content": plan.doc_content} if plan.doc_note else None,
+            "doc": {
+                "note": plan.doc_note,
+                "content": plan.doc_content,
+                **({"mode": plan.doc_mode} if plan.doc_mode != "auto" else {}),
+                **({"on_failure": True} if plan.doc_on_failure else {}),
+            }
+            if plan.doc_note
+            else None,
             "health_checks": plan.health_checks,
         }
         extra = None
@@ -479,15 +569,7 @@ class PlanService:
 
             doc = meta.get("doc")
             if doc:
-                try:
-                    if state["doc"]["base_sha256"]:
-                        state["doc_result"] = self._notes.update(
-                            doc["note"], doc["content"], state["doc"]["base_sha256"], author=f"plan {plan_id}"
-                        )
-                    else:
-                        state["doc_result"] = self._notes.create(doc["note"], doc["content"], author=f"plan {plan_id}")
-                except NoteError as exc:
-                    state["doc_result"] = {"error": str(exc)}
+                self._write_doc(plan_id, state, doc)
 
             if self._record:
                 state["recorded"] = self._record(plan_id, root, state)
@@ -495,6 +577,9 @@ class PlanService:
         except Exception as exc:  # never leave a plan stuck in "applying"
             state.update(status="failed", error=f"{type(exc).__name__}: {exc}")
         finally:
+            doc = meta.get("doc")
+            if doc and doc.get("on_failure") and state.get("status") in ("failed", "cancelled") and "doc_result" not in state:
+                self._write_doc(plan_id, state, doc)  # record what happened even though the plan did not finish
             self._cancels.pop(plan_id, None)
             state["finished_at"] = time.time()
             self._save(state)

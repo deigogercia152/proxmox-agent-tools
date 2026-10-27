@@ -29,7 +29,8 @@ approve ─▶ hash + bytes on disk verified ─▶ snapshots ─▶ apply (stop
 | Apply | `any_errors_fatal`: the first failure stops everything. Continuing needs a new plan. |
 | Health checks | `health_checks` (`target`, `port`, `path`, `expect_status`, optional `host`) run through `http_check` after apply. `host` must be one of the target's own addresses; omit it for `127.0.0.1`. A failing check ends the plan as `applied_unhealthy`. |
 | Rollback | `rollback_plan(id)` shows the snapshots in a dialog and, after OK, rolls the guests back. The host is never rolled back automatically: restore its backed-up files with a new plan. |
-| Revisions | Each new version is a new bundle with a new hash and gets a new rehearsal. `revises=<id>` marks the old plan as superseded. |
+| Revisions | Each new version is a new bundle with a new hash and gets a new rehearsal. `revises=<id>` marks the old plan as superseded (it can no longer be applied). Instead of the whole playbook a revision can send `patch`, a unified diff over the playbook of `revises`; the previous plan's files are kept unless new `files` are given. A patch whose hunks do not match is refused. |
+| Documentation note | `doc_mode`: `auto` (default: create, or replace the version seen at the rehearsal), `create` or `update` (refused at the rehearsal if the note exists or is missing), `append_section` (adds `doc_content` at the end of the note as it is at apply time, e.g. one Historial line). `doc_on_failure: true` writes it even when the apply fails, times out or is cancelled. |
 
 ## What the filter refuses
 
