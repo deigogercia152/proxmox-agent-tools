@@ -481,9 +481,11 @@ class PlanService:
             if doc:
                 try:
                     if state["doc"]["base_sha256"]:
-                        state["doc_result"] = self._notes.update(doc["note"], doc["content"], state["doc"]["base_sha256"])
+                        state["doc_result"] = self._notes.update(
+                            doc["note"], doc["content"], state["doc"]["base_sha256"], author=f"plan {plan_id}"
+                        )
                     else:
-                        state["doc_result"] = self._notes.create(doc["note"], doc["content"])
+                        state["doc_result"] = self._notes.create(doc["note"], doc["content"], author=f"plan {plan_id}")
                 except NoteError as exc:
                     state["doc_result"] = {"error": str(exc)}
 

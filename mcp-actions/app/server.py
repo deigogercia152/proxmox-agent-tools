@@ -22,9 +22,16 @@ from mcp.types import ToolAnnotations
 
 from app.config import Settings
 from app.runner import RunnerClient
+from app.secrets_scan import secret_findings
 from app.tokens import TokenStore, canonical
 
 PLAN_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+# Token prefixes are the server's verdict on a doc write, readable by the Claude Code hook without the content:
+# "clean" = only documentation notes and no secret-looking values; "review" = guidelines or a suspected secret.
+DOC_CLEAN, DOC_REVIEW = "doc-clean-", "doc-review-"
+BATCH_CLEAN, BATCH_REVIEW = "batch-clean-", "batch-review-"
+MAX_BATCH = 100
 
 READ = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False)
@@ -229,23 +236,132 @@ class Actions:
         if status >= 400:
             return _result(status, preview)
         action = "update_doc_note" if expected_sha256 else "create_doc_note"
-        token = self.tokens.issue(canonical(action, "/docs/notes", body), self._diff_view(preview))
         guidelines = bool(preview.get("needs_diff_confirmation"))
+        findings = secret_findings(content)
+        token = self.tokens.issue(
+            canonical(action, "/docs/notes", body),
+            self._diff_view(preview),
+            payload=body,  # the write call needs only the note and this token
+            prefix=DOC_REVIEW if guidelines or findings else DOC_CLEAN,
+        )
         return _dumps(
             {
                 "ok": True,
                 "file": preview.get("file"),
                 "diff": preview.get("diff", ""),
                 "guidelines": guidelines,
+                "secrets_suspected": findings,
                 "token": token,
                 "expires_in_seconds": int(self.tokens.ttl_seconds),
                 "next": (
                     ("This changes a best-practices note: show the user the WHOLE diff. " if guidelines else "")
-                    + f"To write it, call {action} with the same arguments plus this token; "
-                    "the user approves that call in the Claude Code permission prompt."
+                    + ("It looks like it holds a secret value; reference secrets by name instead. " if findings else "")
+                    + f"To write it, call {action}(note, token) with this token: the content is kept with the "
+                    "token, do not send it again."
                 ),
             }
         )
+
+    def stored_doc_body(self, token: str, note: str, content: str, expected_sha256: str) -> dict:
+        """The body a write executes: the previewed content unless the call repeats it (then it must match)."""
+        stored = self.tokens.payload(token) or {}
+        return self.doc_body(
+            note,
+            content if content else stored.get("content", ""),
+            expected_sha256 if expected_sha256 else stored.get("expected_sha256", ""),
+        )
+
+    # --- Doc batches ----------------------------------------------------------------------------------
+
+    @staticmethod
+    def _counts(diff: str) -> tuple[int, int]:
+        lines = diff.splitlines()
+        added = sum(1 for line in lines if line.startswith("+") and not line.startswith("+++"))
+        removed = sum(1 for line in lines if line.startswith("-") and not line.startswith("---"))
+        return added, removed
+
+    async def preview_doc_batch(self, notes: list[dict], message: str, diff_lines: int) -> str:
+        if not notes or len(notes) > MAX_BATCH:
+            return _refuse(f"A batch holds 1 to {MAX_BATCH} notes.")
+        items = []
+        for item in notes:
+            if not isinstance(item, dict) or not isinstance(item.get("note"), str) or not isinstance(item.get("content"), str):
+                return _refuse("Each batch item is an object with 'note', 'content' and optional 'expected_sha256'.")
+            items.append(self.doc_body(item["note"], item["content"], str(item.get("expected_sha256") or "")))
+        if len({i["note"].strip() for i in items}) != len(items):
+            return _refuse("The batch names the same note twice.")
+        views, errors, shown = [], [], []
+        for item in items:
+            status, preview = await self.runner.call("POST", "/docs/preview", {"note": item["note"], "content": item["content"]})
+            if status >= 400:
+                errors.append({"note": item["note"], "error": preview.get("detail", preview) if isinstance(preview, dict) else preview})
+                continue
+            views.append(self._diff_view(preview))
+            diff = preview.get("diff", "")
+            added, removed = self._counts(diff)
+            lines = diff.splitlines()
+            shown.append(
+                {
+                    "file": preview.get("file"),
+                    "action": "update" if "expected_sha256" in item else "create",
+                    "guidelines": bool(preview.get("needs_diff_confirmation")),
+                    "added": added,
+                    "removed": removed,
+                    "diff": "\n".join(lines[: max(0, diff_lines)]),
+                    "diff_truncated": len(lines) > max(0, diff_lines),
+                }
+            )
+        if errors:
+            return _refuse("The runner refused some notes; nothing was previewed as a batch. Fix them and preview again.", errors=errors)
+        guidelines = any(v.get("needs_diff_confirmation") for v in views)
+        findings = {i["note"]: f for i in items if (f := secret_findings(i["content"]))}
+        request = {"items": items, "message": message}
+        token = self.tokens.issue(
+            canonical("apply_doc_batch", "/docs/batch", request),
+            views,
+            payload={**request, "guidelines": guidelines},
+            prefix=BATCH_REVIEW if guidelines or findings else BATCH_CLEAN,
+        )
+        return _dumps(
+            {
+                "ok": True,
+                "notes": shown,
+                "guidelines": guidelines,
+                "secrets_suspected": findings,
+                "token": token,
+                "expires_in_seconds": int(self.tokens.ttl_seconds),
+                "next": (
+                    ("The batch changes best-practices notes: show the user their WHOLE diff. " if guidelines else "")
+                    + "Summarize the batch for the user (notes created/updated, lines added/removed), then call "
+                    "apply_doc_batch(token): one approval writes every note or none, in one history commit."
+                ),
+            }
+        )
+
+    async def apply_doc_batch(self, token: str) -> str:
+        stored = self.tokens.payload(token) or {}
+        request = {"items": stored.get("items"), "message": stored.get("message", "")}
+        approved, error = self.tokens.consume(token, canonical("apply_doc_batch", "/docs/batch", request))
+        if approved is None:
+            return _refuse(error)
+        changed = []
+        for item, view in zip(request["items"], approved.result):
+            status, preview = await self.runner.call("POST", "/docs/preview", {"note": item["note"], "content": item["content"]})
+            if status >= 400:
+                return _result(status, preview)
+            if self._diff_view(preview) != view:
+                changed.append(item["note"])
+        if changed:
+            return _refuse("Some notes changed since the preview; nothing was written. Preview the batch again.", changed=changed)
+        chat_id = self.settings.chat_id
+        if not all(v.get("needs_diff_confirmation") for v in approved.result):
+            status, grant = await self.runner.call(
+                "POST", "/docs/grants", {"chat_id": chat_id, "hours": self.settings.doc_grant_hours}
+            )
+            if status >= 400:
+                return _result(status, grant)
+        body = {**request, "chat_id": chat_id, "confirmed": bool(stored.get("guidelines"))}
+        return _result(*await self.runner.call("POST", "/docs/batch", body))
 
     async def write_doc_note(self, action: str, method: str, body: dict, token: str) -> str:
         approved, error = self.tokens.consume(token, canonical(action, "/docs/notes", body))
@@ -657,11 +773,13 @@ def build_server(settings: Settings, runner: RunnerClient, tokens: TokenStore, s
     async def preview_doc_note(note: str, content: str, expected_sha256: str = "") -> str:
         """
         Dry run of a vault note write (.md or .canvas): returns the diff computed by the runner, whether it is
-        a best-practices (guidelines) change, and a single-use token valid 15 minutes. Nothing is written.
-        For a NEW note leave expected_sha256 empty and then call create_doc_note; to replace an EXISTING note
-        pass the sha256 returned by read_note and then call update_doc_note. Use Obsidian markdown (YAML
-        frontmatter, [[wikilinks]]) or JSON Canvas with 'nodes' and 'edges'. A guidelines change
-        (buenas-practicas/) steers the assistant itself: show the user the whole diff before writing it.
+        a best-practices (guidelines) change, and a single-use token valid 15 minutes that keeps the content.
+        Nothing is written. For a NEW note leave expected_sha256 empty and then call create_doc_note(note,
+        token); to replace an EXISTING note pass the sha256 returned by read_note and then call
+        update_doc_note(note, token). Do not send the content again. Use Obsidian markdown (YAML frontmatter,
+        [[wikilinks]]) or JSON Canvas with 'nodes' and 'edges'. A guidelines change (buenas-practicas/) steers
+        the assistant itself: show the user the whole diff before writing it. For several notes use
+        preview_doc_batch instead: one token and one approval for all of them.
         :param note: Vault-relative path starting with its folder, e.g. 'documentacion/servers/pve-node1.md'.
         :param content: Full content of the note (not a diff).
         :param expected_sha256: sha256 returned by read_note when updating an existing note; empty for a new one.
@@ -669,33 +787,57 @@ def build_server(settings: Settings, runner: RunnerClient, tokens: TokenStore, s
         return await actions.preview_doc_note(note, content, expected_sha256)
 
     @tool(WRITE)
-    async def create_doc_note(note: str, content: str, token: str) -> str:
+    async def create_doc_note(note: str, token: str, content: str = "") -> str:
         """
         Create a NEW note (.md or .canvas) in the vault, exactly as previewed. Fails if it already exists.
-        Call preview_doc_note first and pass the same note and content plus its token; the user approves this
-        call in the Claude Code permission prompt.
+        Call preview_doc_note first and pass the same note plus its token; the content is kept with the token.
+        Notes under documentacion/ without secrets are approved automatically; others ask the user.
         :param note: Vault-relative path starting with its folder, e.g. 'documentacion/servers/pve-node1.md'.
-        :param content: Full content of the note.
-        :param token: Token returned by preview_doc_note for this note and content.
+        :param token: Token returned by preview_doc_note for this note.
+        :param content: Leave empty (the previewed content is used). If given it must be the previewed content.
         """
-        body = actions.doc_body(note, content, "")
+        body = actions.stored_doc_body(token, note, content, "")
         return await actions.write_doc_note("create_doc_note", "POST", body, token)
 
     @tool(WRITE)
-    async def update_doc_note(note: str, content: str, expected_sha256: str, token: str) -> str:
+    async def update_doc_note(note: str, token: str, expected_sha256: str = "", content: str = "") -> str:
         """
         Replace the content of an EXISTING vault note (.md or .canvas), exactly as previewed. First read it
         with read_note and pass its sha256 to preview_doc_note; if the note changed since then the update is
-        rejected: read it again and merge. The user approves this call in the Claude Code permission prompt.
+        rejected: read it again and merge. Pass the note and the token; content and sha256 are kept with it.
         :param note: Vault-relative path starting with its folder, e.g. 'documentacion/servers/pve-node1.md'.
-        :param content: Full new content (not a diff).
-        :param expected_sha256: sha256 returned by read_note.
-        :param token: Token returned by preview_doc_note for these same arguments.
+        :param token: Token returned by preview_doc_note for this note.
+        :param expected_sha256: Leave empty (the previewed one is used). If given it must match the preview.
+        :param content: Leave empty (the previewed content is used). If given it must be the previewed content.
         """
-        if not expected_sha256:
-            return _refuse("expected_sha256 is required to update a note.")
-        body = actions.doc_body(note, content, expected_sha256)
+        body = actions.stored_doc_body(token, note, content, expected_sha256)
+        if not body.get("expected_sha256"):
+            return _refuse("expected_sha256 is required to update a note: preview it with the sha256 from read_note.")
         return await actions.write_doc_note("update_doc_note", "PUT", body, token)
+
+    @tool(READ)
+    async def preview_doc_batch(notes: list[dict], message: str = "", diff_lines: int = 40) -> str:
+        """
+        Dry run of writing several vault notes at once (up to 100): one runner diff per note, ONE token valid
+        15 minutes that keeps every content, and a per-note summary (create/update, lines added/removed, the
+        first diff_lines lines of its diff). Nothing is written. Then call apply_doc_batch(token): a single
+        approval writes every note or none, as one commit of the vault history. Use it whenever you write
+        more than one note (a reorganization, a change note plus the machine sheets it touches).
+        :param notes: List of {"note": "<vault path>", "content": "<full content>", "expected_sha256": "<sha256 from read_note, only for an existing note>"}.
+        :param message: One line for the history commit, e.g. 'docs: migrate jellyfin to LXC'.
+        :param diff_lines: Diff lines shown per note (0 for counts only).
+        """
+        return await actions.preview_doc_batch(notes, message, diff_lines)
+
+    @tool(WRITE)
+    async def apply_doc_batch(token: str) -> str:
+        """
+        Write the batch previewed by preview_doc_batch, exactly as previewed: every note or none, in one
+        history commit. Refused if any note changed since the preview. Batches of documentation notes without
+        secrets are approved automatically; a batch touching buenas-practicas/ asks the user.
+        :param token: Token returned by preview_doc_batch.
+        """
+        return await actions.apply_doc_batch(token)
 
     # --- Ansible plans ---------------------------------------------------------------------------------
 

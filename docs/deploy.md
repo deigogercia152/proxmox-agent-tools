@@ -62,6 +62,11 @@ WantedBy=timers.target
 
 Credentials go in `~vault/.netrc` (`machine cloud.example.com login <user> password <app-password>`) and `-n` makes nextcloudcmd read them. Both folders need write access in the Nextcloud share: `buenas-practicas/` changes are approved one by one on their diff, and Nextcloud versions are the undo.
 
+
+## Vault history and sync
+
+The runner keeps a git repository in the vault root (`/opt/infra-brain/vault/.git`, mounted as `/data/vault`). vault-sync only syncs the top folders, so the repository never reaches Nextcloud; hidden files (`.obsidian`, sync databases, temp files) are excluded in `.git/info/exclude`. Each runner write (a note, a batch, a plan's documentation note) is one commit whose author is the chat (`chat claude-code`) or the plan (`plan <id>`); what arrived from Nextcloud in between gets its own `sync:` commit first. Inspect it on the VM with `git -C /opt/infra-brain/vault log --stat`; undo one write with `git -C /opt/infra-brain/vault revert <commit>` and let vault-sync upload it. `VAULT_GIT=false` turns it off. The runner container needs `git` (already in its image for the IaC repo) and write access to the vault root.
+
 ## How the vault is treated
 
 | Rule | Why |

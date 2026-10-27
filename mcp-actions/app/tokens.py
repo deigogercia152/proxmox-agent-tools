@@ -18,6 +18,8 @@ class Preview:
     request: str
     result: Any  # what the runner previewed (plan or diff); a fresh dry run must still match it
     expires_at: float
+    # What the execute call may omit and take from here instead (e.g. the content of a note).
+    payload: Any = None
 
 
 class TokenStore:
@@ -30,11 +32,20 @@ class TokenStore:
     def ttl_seconds(self) -> float:
         return self._ttl
 
-    def issue(self, request: str, result: Any) -> str:
+    def issue(self, request: str, result: Any, payload: Any = None, prefix: str = "") -> str:
+        """A new token. `prefix` is a server-side verdict others may read (e.g. a hook): since only
+        issued tokens are accepted, a prefix cannot be forged onto a token."""
         self._purge()
-        token = secrets.token_urlsafe(24)
-        self._previews[token] = Preview(request, result, self._clock() + self._ttl)
+        token = prefix + secrets.token_urlsafe(24)
+        self._previews[token] = Preview(request, result, self._clock() + self._ttl, payload)
         return token
+
+    def payload(self, token: str) -> Any:
+        """The stored payload of an unexpired token, without using it up."""
+        preview = self._previews.get(token) if token else None
+        if preview is None or self._clock() > preview.expires_at:
+            return None
+        return preview.payload
 
     def consume(self, token: str, request: str) -> tuple[Preview | None, str]:
         """Burn the token and return its preview, or (None, why it is refused).

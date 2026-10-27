@@ -16,6 +16,7 @@ from .core.keys import KeyUnavailable, public_key
 from .core.security import bearer_key_guard
 from .docs import router as docs_router
 from .docs.grants import GrantStore
+from .docs.history import VaultHistory
 from .docs.writer import NoteWriter
 from .enroll import router as enroll_router
 from .enroll.service import EnrollService, git_commit, guest_file_reader
@@ -144,7 +145,12 @@ def create_app(
         openapi_url=None,
     )
     write = [Depends(bearer_key_guard(settings.api_key))]
-    writer = NoteWriter(settings.vault_dir, settings.vault_folders)
+    writer = NoteWriter(
+        settings.vault_dir,
+        settings.vault_folders,
+        history=VaultHistory(settings.vault_dir) if settings.vault_git else None,
+        sync_trigger=settings.vault_sync_trigger,
+    )
     if plans is None and settings.read_key:  # production settings; tests inject their own
         plans = build_plans(settings, writer, catalog)
     app.include_router(

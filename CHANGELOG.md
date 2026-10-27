@@ -14,6 +14,12 @@ Formato: una entrada por cambio visible para quien opera el runner. Lo más nuev
 - Aviso en el informe si el playbook toca nftables, iptables, ufw o firewalld.
 - El resultado del plan incluye `stdout`/`stderr` (truncados a 2000 caracteres y redactados) de las tareas `debug` y de las marcadas con `vars: {ib_show_output: true}` o la etiqueta `ib_show_output`.
 
+### Notas del vault
+- El token de `preview_doc_note` guarda el contenido: `create_doc_note(note, token)` y `update_doc_note(note, token)` ya no lo reenvían.
+- Lotes: `preview_doc_batch([...])` da un solo token y un resumen por nota; `apply_doc_batch(token)` escribe todo o nada con una aprobación (`POST /docs/batch` en el runner).
+- Historial git en la raíz del vault: un commit por escritura, con autor = chat o plan; los cambios llegados de Nextcloud van en su propio commit `sync:`. `VAULT_GIT=false` lo apaga.
+- El token lleva un prefijo puesto por el servidor (`doc-clean-`, `doc-review-`, `batch-clean-`, `batch-review-`) según la carpeta y si el contenido parece contener un secreto.
+
 ### Herramientas MCP (`infra-actions`)
 - `apply_plan` ya no espera al final: vuelve en `PLAN_APPLY_WAIT_SECONDS` (10 s, tope 60) con `status: applying` si el plan sigue en marcha.
 - `get_plan(plan_id, status_only=true)` devuelve solo estado, error, `failure` y un resumen de tareas; `fields=[...]` elige campos.

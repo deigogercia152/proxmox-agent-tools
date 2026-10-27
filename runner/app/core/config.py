@@ -11,6 +11,11 @@ def _int(name: str, default: int) -> int:
     return int(os.environ.get(name, str(default)))
 
 
+def _path(name: str) -> Path | None:
+    raw = os.environ.get(name, "").strip()
+    return Path(raw) if raw else None
+
+
 def _float(name: str, default: float) -> float:
     raw = os.environ.get(name, "").strip()
     return float(raw) if raw else default
@@ -84,6 +89,11 @@ class Settings:
     plan_task_timeout_seconds: int = 600
     # A rehearsed plan older than this is refused at apply (0 = no limit).
     plan_max_age_hours: float = 24
+    # Git history of the vault (one commit per write) and the file touched after each write so the
+    # host's vault-sync.path unit runs a sync at once; its status file is read by vault_sync_status.
+    vault_git: bool = True
+    vault_sync_trigger: Path | None = None
+    vault_sync_status: Path | None = None
 
     @property
     def inventory_file(self) -> Path:
@@ -137,4 +147,7 @@ def load_settings() -> Settings:
         plan_apply_timeout_seconds=_float("PLAN_APPLY_TIMEOUT_SECONDS", 3600),
         plan_task_timeout_seconds=_int("PLAN_TASK_TIMEOUT_SECONDS", 600),
         plan_max_age_hours=_float("PLAN_MAX_AGE_HOURS", 24),
+        vault_git=os.environ.get("VAULT_GIT", "true").strip().lower() in ("1", "true", "yes"),
+        vault_sync_trigger=_path("VAULT_SYNC_TRIGGER"),
+        vault_sync_status=_path("VAULT_SYNC_STATUS"),
     )
