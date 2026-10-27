@@ -94,8 +94,48 @@ def build_router(diagnostics: Diagnostics | None) -> APIRouter:
             description="One of the target's own IPv4 addresses, for services not bound to 127.0.0.1 "
             "(see listening_ports). Omit for loopback. Other machines are refused.",
         ),
+        scheme: str | None = Query(None, pattern="^https?$", description="'http' (default) or 'https'."),
+        sni: str | None = Query(
+            None,
+            max_length=253,
+            description="Hostname to request, e.g. 'share.example.ts.net': sent as TLS SNI and Host, while the "
+            "connection still goes to host. Use it to check a reverse proxy (Caddy, NPM) the way a browser does.",
+        ),
+        host_header: str | None = Query(None, max_length=253, description="Host header to send, e.g. 'jellyfin.lan'."),
     ):
-        return call(target, "http_check", port=port, path=path, host=host)
+        return call(target, "http_check", port=port, path=path, host=host, scheme=scheme, sni=sni, host_header=host_header)
+
+    @router.get("/tls_check", operation_id="tls_check", summary="TLS certificate a service presents for a name")
+    def tls_check(
+        target: str = _TARGET,
+        sni: str = Query(..., max_length=253, description="Name the certificate is for, e.g. 'share.example.ts.net'."),
+        port: int = Query(443, ge=1, le=65535, description="TLS port on the target."),
+        host: str | None = Query(None, max_length=15, description="One of the target's own IPv4 addresses; omit for loopback."),
+    ):
+        """Subject, issuer, validity dates, SAN and the verification result of the certificate served for `sni`."""
+        return call(target, "tls_check", sni=sni, port=port, host=host)
+
+    @router.get("/file_owner", operation_id="file_owner", summary="Owner, group and mode of a path")
+    def file_owner(
+        target: str = _TARGET,
+        path: str = Query(..., max_length=256, description="Absolute path under /etc, /opt, /srv, /var/log, /var/lib, "
+                          "/home, /dev, /mnt, /media, /run, /config, /data or /usr/local/etc, e.g. '/dev/dri/renderD128'."),
+    ):
+        """Numeric uid:gid, octal mode, type and name of a file or directory (stat). Never its content."""
+        return call(target, "file_owner", path=path)
+
+    @router.get("/list_dir", operation_id="list_dir", summary="Directory listing with numeric owners")
+    def list_dir(
+        target: str = _TARGET,
+        path: str = Query(..., max_length=256, description="Absolute directory under the same trees as file_owner."),
+    ):
+        """`ls -lan` of a directory: names, numeric owners and modes. Never file contents."""
+        return call(target, "list_dir", path=path)
+
+    @router.get("/user_id", operation_id="user_id", summary="uid, gid and groups of a user")
+    def user_id(target: str = _TARGET, user: str = Query(..., max_length=32, description="User name, e.g. 'jellyfin'.")):
+        """`id <user>` on the target, e.g. to map an LXC user to the host's shifted uid (100000 + uid)."""
+        return call(target, "user_id", user=user)
 
     @router.get("/read_file", operation_id="read_file", summary="Read a config or log file")
     def read_file(

@@ -16,6 +16,9 @@
     "allow": [
       "mcp__infra-read",
       "mcp__infra-actions__get_proxmox_policy",
+      "mcp__infra-actions__runner_status",
+      "mcp__infra-actions__vault_sync_status",
+      "mcp__infra-actions__vault_sync_now",
       "mcp__infra-actions__preview_doc_note",
       "mcp__infra-actions__preview_doc_batch",
       "mcp__infra-actions__preview_create_lxc",

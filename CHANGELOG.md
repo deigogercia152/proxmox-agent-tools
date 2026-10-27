@@ -20,6 +20,15 @@ Formato: una entrada por cambio visible para quien opera el runner. Lo más nuev
 - Historial git en la raíz del vault: un commit por escritura, con autor = chat o plan; los cambios llegados de Nextcloud van en su propio commit `sync:`. `VAULT_GIT=false` lo apaga.
 - El token lleva un prefijo puesto por el servidor (`doc-clean-`, `doc-review-`, `batch-clean-`, `batch-review-`) según la carpeta y si el contenido parece contener un secreto.
 
+### Lecturas nuevas
+- `get_task_log(upid)`: log de una tarea de Proxmox (p. ej. el `vzcreate` con las huellas SSH), redactado.
+- `get_guest` incluye las interfaces y sus IP (LXC: API `/lxc/{id}/interfaces`; VM: agente).
+- `file_owner` (`stat`), `list_dir` (`ls -lan`) y `user_id` (`id`): dueños y modos, nunca contenido.
+- `http_check` admite `scheme=https`, `sni` y `host_header`; nueva `tls_check` (sujeto, emisor, fechas, SAN y verificación). Solo contra direcciones propias del target.
+- `list_notes(prefix, details)`: notas sin contenido (ruta, sha256, mtime, tamaño); con `details`, título, frontmatter y enlaces salientes: el índice del vault para la IA.
+- `runner_status`, `vault_sync_status` y `vault_sync_now` (runner: `GET /status`, `POST /vault/sync`). Script `scripts/vault-sync.sh` y unidad `vault-sync.path` opcionales (docs/deploy.md).
+- **Despliegue:** `file_owner`, `list_dir`, `user_id`, `tls_check` y el nuevo `http_check` corren en el target: hay que reinstalar `ib-diag` aplicando el rol `ib_access` en cada target.
+
 ### Claude Code
 - Hook `PreToolUse` `claude/.claude/hooks/auto-approve-docs.py`: aprueba sin preguntar las notas de `documentacion/` que el servidor marcó limpias y pregunta por todo lo demás (siempre por `buenas-practicas/`). Registro en `~/.claude/logs/doc-approvals.log`. La imagen instala `python3-minimal`.
 - `create_doc_note` y `update_doc_note` salen de la lista `ask` (si estuvieran, Claude Code preguntaría aunque el hook diga `allow`); `preview_doc_batch` pasa a `allow`.

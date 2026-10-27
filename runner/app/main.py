@@ -28,6 +28,7 @@ from .plans.secrets import SecretStore
 from .plans.service import PlanService, git_recorder
 from .proxmox import router as proxmox_router
 from .proxmox.actions import ActionService, ProxmoxApiWriter
+from . import status as status_router
 
 
 def load_inventory(settings: Settings) -> Inventory:
@@ -145,11 +146,9 @@ def create_app(
         openapi_url=None,
     )
     write = [Depends(bearer_key_guard(settings.api_key))]
+    history = VaultHistory(settings.vault_dir) if settings.vault_git else None
     writer = NoteWriter(
-        settings.vault_dir,
-        settings.vault_folders,
-        history=VaultHistory(settings.vault_dir) if settings.vault_git else None,
-        sync_trigger=settings.vault_sync_trigger,
+        settings.vault_dir, settings.vault_folders, history=history, sync_trigger=settings.vault_sync_trigger
     )
     if plans is None and settings.read_key:  # production settings; tests inject their own
         plans = build_plans(settings, writer, catalog)
@@ -159,6 +158,18 @@ def create_app(
     app.include_router(proxmox_router.build_router(actions), dependencies=write)
     app.include_router(plans_router.build_router(plans), dependencies=write)
     app.include_router(enroll_router.build_router(enroll), dependencies=write)
+    app.include_router(
+        status_router.build_router(
+            version=app.version,
+            plans=plans,
+            history=history,
+            vault=lambda: status_router.sync_status(
+                settings.vault_dir, settings.vault_folders, settings.vault_sync_status, settings.vault_sync_trigger
+            ),
+            trigger=settings.vault_sync_trigger,
+        ),
+        dependencies=write,
+    )
     if settings.read_key:
         read = [Depends(bearer_key_guard(settings.read_key))]
         app.include_router(catalog_router.build_router(catalog), dependencies=read)

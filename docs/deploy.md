@@ -62,6 +62,51 @@ WantedBy=timers.target
 
 Credentials go in `~vault/.netrc` (`machine cloud.example.com login <user> password <app-password>`) and `-n` makes nextcloudcmd read them. Both folders need write access in the Nextcloud share: `buenas-practicas/` changes are approved one by one on their diff, and Nextcloud versions are the undo.
 
+### Sync status and sync on demand (optional)
+
+With this, every runner write asks for a sync at once (no 2-minute wait, so a note the user is moving in Obsidian is not resurrected by an old copy), and `vault_sync_status` shows the last run and the conflict copies. Replace the service above with [`scripts/vault-sync.sh`](../scripts/vault-sync.sh), which runs the same `nextcloudcmd` calls and writes `status.json`, and add a path unit:
+
+```ini
+# /etc/default/vault-sync
+NC_URL=https://cloud.example.com
+
+# /etc/systemd/system/vault-sync.service
+[Service]
+Type=oneshot
+User=vault
+EnvironmentFile=/etc/default/vault-sync
+ExecStart=/opt/infra-brain/scripts/vault-sync.sh
+
+# /etc/systemd/system/vault-sync.path   (runs the service when the runner touches the request file)
+[Path]
+PathModified=/var/lib/infra-brain/vault-sync/request
+[Install]
+WantedBy=paths.target
+```
+
+```bash
+sudo install -d -o vault -g vault /var/lib/infra-brain/vault-sync
+sudo systemctl daemon-reload && sudo systemctl enable --now vault-sync.path
+```
+
+Mount the directory into the runner with a compose override and point it at the files:
+
+```yaml
+# docker-compose.override.yml
+services:
+  runner:
+    volumes:
+      - /var/lib/infra-brain/vault-sync:/data/vault-sync:rw
+```
+
+```bash
+# config/runner.env
+VAULT_SYNC_TRIGGER=/data/vault-sync/request
+VAULT_SYNC_STATUS=/data/vault-sync/status.json
+```
+
+Without these two variables nothing changes: the timer syncs every 2 minutes and `vault_sync_status` lists only the conflict copies the runner sees in the vault.
+
 
 ## Vault history and sync
 

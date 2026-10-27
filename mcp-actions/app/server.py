@@ -537,6 +537,34 @@ def build_server(settings: Settings, runner: RunnerClient, tokens: TokenStore, s
         """
         return _result(*await runner.call("GET", "/proxmox/policy"))
 
+    @tool(READ)
+    async def runner_status() -> str:
+        """
+        What the runner is doing: its version, the plans applying right now with the targets they lock,
+        the last commits of the vault history and the vault sync status. Use it to check that the runner
+        responds or why a plan is refused as busy; never apply a plan just to test the runner.
+        """
+        return _result(*await runner.call("GET", "/status"))
+
+    @tool(READ)
+    async def vault_sync_status() -> str:
+        """
+        Last vault-sync run (time, result and errors per folder) and the Nextcloud conflict copies in the
+        vault. Check it after writing notes the user may be editing too.
+        """
+        status, body = await runner.call("GET", "/status")
+        if status >= 400:
+            return _result(status, body)
+        return _dumps({"ok": True, **(body.get("vault_sync") or {})})
+
+    @tool(READ)
+    async def vault_sync_now() -> str:
+        """
+        Ask vault-sync on the management VM to sync the vault now instead of on its 2-minute timer. Runner
+        writes already ask for it; use this after a move the user is waiting for. Then check vault_sync_status.
+        """
+        return _result(*await runner.call("POST", "/vault/sync"))
+
     # --- create_lxc ------------------------------------------------------------------------------------
 
     @tool(READ)

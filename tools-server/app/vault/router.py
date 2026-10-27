@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException, Query
 
 from ..core.config import Settings
-from .reader import VaultNotFound, VaultError, read_note, search_notes
+from .reader import VaultNotFound, VaultError, list_notes, read_note, search_notes
 
 _TOPIC = Query("", description="Topic or keyword to search. Empty to read everything.")
 
@@ -46,5 +46,23 @@ def build_router(settings: Settings) -> APIRouter:
         with the update tool: an update is rejected if the note changed since you read it.
         """
         return _guard(lambda: read_note(settings.vault_dir, settings.folders, note))
+
+    @router.get("/list_notes", operation_id="list_notes", summary="List vault notes without their content")
+    def list_notes_tool(
+        prefix: str = Query(
+            "", max_length=512, description="Folder or note path, e.g. 'documentacion/maquinas'. Empty for every note."
+        ),
+        details: bool = Query(
+            False,
+            description="Also the title, frontmatter (tipo, estado, fecha, maquinas, tags) and outgoing [[links]] "
+            "of each note: an index to choose which notes to open.",
+        ),
+    ):
+        """
+        Every note under a prefix with its path, sha256, modification time and size, never its content.
+        Use it (with details=true as the index of the vault) before opening notes with read_note, and to get
+        the sha256 an update or a move needs.
+        """
+        return _guard(lambda: list_notes(settings.vault_dir, settings.folders, prefix, details))
 
     return router
