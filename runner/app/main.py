@@ -93,7 +93,12 @@ def build_plans(settings: Settings, writer: NoteWriter, catalog: CatalogService 
     return PlanService(
         data_dir=settings.data_dir,
         inventory=lambda: load_inventory(settings),
-        runner=AnsibleCli(settings.ssh_dir / "vault_password"),
+        runner=AnsibleCli(
+            settings.ssh_dir / "vault_password",
+            check_timeout=settings.plan_check_timeout_seconds,
+            apply_timeout=settings.plan_apply_timeout_seconds,
+            task_timeout=settings.plan_task_timeout_seconds,
+        ),
         secrets=SecretStore(settings.iac_dir / "secrets", settings.ssh_dir / "vault_password"),
         notes=writer,
         docs_folder=settings.vault_folders[0],
@@ -107,6 +112,7 @@ def build_plans(settings: Settings, writer: NoteWriter, catalog: CatalogService 
         known_hosts=enrolled_known_hosts(settings),
         recorder=git_recorder(settings.iac_dir),
         hooks=hooks,
+        max_age_hours=settings.plan_max_age_hours,
     )
 
 

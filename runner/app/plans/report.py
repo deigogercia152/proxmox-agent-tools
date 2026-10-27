@@ -95,6 +95,11 @@ def parse(raw: str, check: bool) -> dict[str, Any]:
     return {"ok": not failed, "check": check, "tasks": tasks, "stats": stats}
 
 
+def timed_out(run: dict[str, Any]) -> bool:
+    """True when Ansible's own task_timeout stopped a task."""
+    return any("timed out" in str(t.get("message", "")).lower() for t in run.get("tasks", []) if t["status"] == "failed")
+
+
 def _header(plan: dict[str, Any]) -> list[str]:
     """What the plan is, where it runs and every warning: shared by the full report and the confirmation."""
     report = plan["check"]
@@ -104,6 +109,9 @@ def _header(plan: dict[str, Any]) -> list[str]:
         f"Targets: {', '.join(plan['targets'])}",
         f"Plan hash: `{plan['hash'][:16]}`",
     ]
+    if plan.get("stale"):
+        lines.append("⚠️ **Old plan: the system may have changed since this rehearsal.** Propose it again to apply it.")
+    lines += [f"⚠️ {w}" for w in plan.get("warnings") or []]
     if plan["tier"] == "host":
         lines.append("⚠️ **This plan changes the Proxmox HOST.** Review every task.")
     if not report["ok"]:

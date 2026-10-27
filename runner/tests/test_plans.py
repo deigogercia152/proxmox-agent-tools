@@ -71,7 +71,7 @@ class FakeAnsible:
         self.apply_fails = False
         self.hooks = None  # shares the hooks' event log, so apply order is observable
 
-    def run(self, bundle, check):
+    def run(self, bundle, check, cancel=None):
         self.calls.append((bundle, check))
         if not check and self.hooks is not None:
             self.hooks.events.append("apply")

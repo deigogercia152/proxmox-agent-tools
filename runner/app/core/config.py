@@ -11,6 +11,11 @@ def _int(name: str, default: int) -> int:
     return int(os.environ.get(name, str(default)))
 
 
+def _float(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    return float(raw) if raw else default
+
+
 def _verify_ssl(raw: str) -> bool | str:
     """'true'/'false' or a path to a CA bundle for the Proxmox certificate."""
     lowered = raw.strip().lower()
@@ -73,6 +78,12 @@ class Settings:
     # SSH users when the inventory does not set ib_read_user / ib_write_user for a target.
     read_user: str = "diag"
     write_user: str = "ansible"
+    # ansible-playbook limits: the whole rehearsal, the whole apply and each task (0 = no task limit).
+    plan_check_timeout_seconds: float = 900
+    plan_apply_timeout_seconds: float = 3600
+    plan_task_timeout_seconds: int = 600
+    # A rehearsed plan older than this is refused at apply (0 = no limit).
+    plan_max_age_hours: float = 24
 
     @property
     def inventory_file(self) -> Path:
@@ -122,4 +133,8 @@ def load_settings() -> Settings:
         managed_roles_dir=Path(os.environ.get("MANAGED_ROLES_DIR", "/app/managed-roles")),
         read_user=os.environ.get("RUNNER_READ_USER", "diag"),
         write_user=os.environ.get("RUNNER_WRITE_USER", "ansible"),
+        plan_check_timeout_seconds=_float("PLAN_CHECK_TIMEOUT_SECONDS", 900),
+        plan_apply_timeout_seconds=_float("PLAN_APPLY_TIMEOUT_SECONDS", 3600),
+        plan_task_timeout_seconds=_int("PLAN_TASK_TIMEOUT_SECONDS", 600),
+        plan_max_age_hours=_float("PLAN_MAX_AGE_HOURS", 24),
     )

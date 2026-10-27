@@ -1,15 +1,18 @@
 """Plan lifecycle: propose -> filter -> bundle -> rehearse -> (human) approve -> apply.
 
-States: checked -> applying -> applied | failed, or checked -> rejected | superseded.
-Only a `checked` plan can be approved, only with its exact hash, and only after the
-bundle on disk still hashes to it. Apply runs in the background, one at a time, and
-stops at the first failure: continuing or undoing needs a new plan.
+States: checked -> applying -> applied | failed | cancelled, or checked -> rejected |
+superseded | cancelled. Only a `checked` plan can be approved, only with its exact hash,
+only while it is recent and only after the bundle on disk still hashes to it. Apply runs
+in the background, at most one plan per target at a time (a host plan locks every
+target), and stops at the first failure: continuing or undoing needs a new plan. A run
+that times out or is cancelled is killed with its ssh children and frees its targets.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -22,7 +25,7 @@ from ..core.keys import KeyUnavailable, public_key as _public_key
 from ..docs.writer import NoteError, NoteWriter
 from ..inventory.targets import Inventory, Target
 from . import bundle, report
-from .ansible_cli import PlaybookRunner
+from .ansible_cli import CANCELLED, TIMED_OUT, PlaybookRunner
 from .filter import PlanFilter
 from .secrets import SecretError, SecretStore
 
@@ -76,6 +79,16 @@ class PlanInput:
     health_checks: list[dict[str, Any]] = field(default_factory=list)
 
 
+# A firewall reload on the target Ansible is connected to can drop that very SSH session.
+_FIREWALL = re.compile(r"\b(nftables|nft|iptables|ip6tables|ufw|firewalld)\b", re.IGNORECASE)
+FIREWALL_WARNING = (
+    "This plan touches the firewall (nftables/iptables) of a target it connects to over SSH: "
+    "allow established connections and the runner's SSH before loading the rules, or the run can "
+    "lose its connection (it then ends failed by timeout)."
+)
+_BUSY = ("applying", "rolling_back")
+
+
 def _yaml(text: str) -> Any:
     import yaml
 
@@ -108,6 +121,8 @@ class PlanService:
         parse_yaml: Callable[[str], Any] = _yaml,
         background: bool = True,
         public_key: Callable[[Path], str] = _public_key,
+        max_age_hours: float = 24,
+        clock: Callable[[], float] = time.time,
     ):
         self._dir = data_dir / "plans"
         self._dir.mkdir(parents=True, exist_ok=True)
@@ -130,7 +145,10 @@ class PlanService:
         self._record = recorder
         self._parse = parse_yaml
         self._background = background
+        self._max_age = max_age_hours * 3600
+        self._clock = clock
         self._lock = threading.Lock()
+        self._cancels: dict[str, threading.Event] = {}
         self._mark_interrupted()
 
     # --- state ---------------------------------------------------------------------
@@ -159,8 +177,34 @@ class PlanService:
                 state.update(status="interrupted", error="The runner restarted during apply; check the targets.")
                 self._save(state)
 
+    def _stale(self, state: dict[str, Any]) -> bool:
+        return self._max_age > 0 and self._clock() - state.get("created_at", 0) > self._max_age
+
     def view(self, state: dict[str, Any]) -> dict[str, Any]:
+        state = {**state}
+        if state.get("status") == "checked" and self._stale(state):
+            state["stale"] = True
         return {**state, "dialog": report.dialog(state), "confirm": report.confirm(state)}
+
+    def _states(self) -> list[dict[str, Any]]:
+        states = []
+        for path in self._dir.glob("*/state.json"):
+            try:
+                states.append(json.loads(path.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                continue
+        return states
+
+    def active(self) -> list[dict[str, Any]]:
+        """Plans holding a lock right now, with the targets they lock."""
+        keep = ("id", "title", "status", "tier", "targets", "approved_at")
+        return [{k: s.get(k) for k in keep} for s in self._states() if s.get("status") in _BUSY]
+
+    @staticmethod
+    def _conflicts(state: dict[str, Any], other: dict[str, Any]) -> bool:
+        if "host" in (state.get("tier"), other.get("tier")):
+            return True  # the host runs every guest: a host plan locks them all
+        return bool(set(state.get("targets") or []) & set(other.get("targets") or []))
 
     def get(self, plan_id: str) -> dict[str, Any]:
         return self.view(self._load(plan_id))
@@ -275,8 +319,9 @@ class PlanService:
             "check": report.parse(raw, check=True),
             "check_exit_code": code,
             "status": "checked",
+            "warnings": [FIREWALL_WARNING] if _FIREWALL.search(plan.playbook + "\n".join(plan.files.values())) else [],
             "revises": plan.revises,
-            "created_at": time.time(),
+            "created_at": self._clock(),
         }
         with self._lock:
             self._save(state)
@@ -304,19 +349,31 @@ class PlanService:
     def approve(self, plan_id: str, approved_hash: str) -> dict[str, Any]:
         with self._lock:
             state = self._load(plan_id)
+            if state["status"] == "superseded":
+                raise PlanConflict(
+                    f"Plan {plan_id} was replaced by plan {state.get('superseded_by')} (superseded). Nothing was "
+                    "applied: apply the new plan, or propose this one again."
+                )
             if state["status"] != "checked":
                 raise PlanConflict(f"Plan {plan_id} is {state['status']}; only a rehearsed plan can be approved.")
             if approved_hash != state["hash"]:
                 raise PlanConflict("The approved hash does not match this plan. Nothing was applied.")
+            if self._stale(state):
+                hours = (self._clock() - state.get("created_at", 0)) / 3600
+                raise PlanConflict(
+                    f"Plan {plan_id} was rehearsed {hours:.0f} h ago: the system may have changed since then. "
+                    "Nothing was applied: propose it again (revises=<this id>) and show the new rehearsal."
+                )
             if bundle.digest(self._dir / plan_id / "bundle") != state["hash"]:
                 raise PlanConflict("The plan bundle changed on disk after the rehearsal. Nothing was applied.")
-            busy = [
-                p.parent.name
-                for p in self._dir.glob("*/state.json")
-                if json.loads(p.read_text(encoding="utf-8")).get("status") in ("applying", "rolling_back")
-            ]
+            busy = [s for s in self._states() if s.get("status") in _BUSY and self._conflicts(state, s)]
             if busy:
-                raise PlanConflict(f"Plan {busy[0]} is still applying; wait for it to finish.")
+                other = busy[0]
+                raise PlanConflict(
+                    f"Plan {other['id']} is still applying on {', '.join(other.get('targets') or [])}; wait for it "
+                    f"to finish or cancel it with cancel_plan."
+                )
+            self._cancels[plan_id] = threading.Event()
             state.update(status="applying", approved_at=time.time())
             self._save(state)
         if self._background:
@@ -324,6 +381,27 @@ class PlanService:
         else:
             self._apply(plan_id)
         return self.get(plan_id)
+
+    def cancel(self, plan_id: str) -> dict[str, Any]:
+        """Stop a plan: a running apply is killed (with its ssh children); a rehearsed one can no longer be applied."""
+        with self._lock:
+            state = self._load(plan_id)
+            if state["status"] == "checked":
+                state.update(status="cancelled", finished_at=time.time())
+                self._save(state)
+                return self.view(state)
+            if state["status"] != "applying":
+                raise PlanConflict(f"Plan {plan_id} is {state['status']}; only a rehearsed or applying plan can be cancelled.")
+            event = self._cancels.get(plan_id)
+            if event is None:
+                # No run of this process owns it (it should have been marked interrupted): free the lock.
+                state.update(status="cancelled", error="Cancelled; no running apply was found.", finished_at=time.time())
+                self._save(state)
+                return self.view(state)
+            event.set()
+            state["cancel_requested_at"] = time.time()
+            self._save(state)
+        return self.view(state)
 
     # --- rollback ------------------------------------------------------------------------
 
@@ -360,6 +438,7 @@ class PlanService:
         return self.view(state)
 
     def _apply(self, plan_id: str) -> None:
+        cancel = self._cancels.setdefault(plan_id, threading.Event())
         state = self._load(plan_id)
         root = self._dir / plan_id / "bundle"
         meta = json.loads((root / "plan.json").read_text(encoding="utf-8"))
@@ -371,10 +450,24 @@ class PlanService:
             targets = [t for t in self._allowed(inv) if t.name in state["targets"]]
             state["snapshots_taken"] = self._hooks.snapshot(plan_id, targets)
             self._save(state)
+            if cancel.is_set():
+                state.update(status="cancelled", error="Cancelled before Ansible started; nothing was applied.")
+                return
 
-            code, raw = self._runner.run(root, check=False)
+            code, raw = self._runner.run(root, check=False, cancel=cancel)
             state["apply"] = report.parse(raw, check=False)
             state["apply_exit_code"] = code
+            if code == CANCELLED:
+                state.update(status="cancelled", error="Cancelled: the run was killed mid-way. Check the targets.")
+                return
+            if code == TIMED_OUT or report.timed_out(state["apply"]):
+                state.update(
+                    status="failed",
+                    failure="timeout",
+                    error="The run timed out and was killed; its targets are free again. Check the targets "
+                    "(a firewall reload dropping the SSH session is the usual cause).",
+                )
+                return
             if code != 0 or not state["apply"]["ok"]:
                 state.update(status="failed", error="A task failed; the run stopped there. Continuing or undoing needs a new plan.")
                 return
@@ -398,6 +491,7 @@ class PlanService:
         except Exception as exc:  # never leave a plan stuck in "applying"
             state.update(status="failed", error=f"{type(exc).__name__}: {exc}")
         finally:
+            self._cancels.pop(plan_id, None)
             state["finished_at"] = time.time()
             self._save(state)
 

@@ -55,6 +55,11 @@ def build_router(plans: PlanService | None) -> APIRouter:
     def propose(body: ProposePlan):
         return _guard(lambda: service().propose(PlanInput(**body.model_dump())))
 
+    @router.get("/active")
+    def active():
+        """Plans applying or rolling back right now, with the targets they lock."""
+        return {"plans": _guard(lambda: service().active())}
+
     @router.get("/{plan_id}")
     def get(plan_id: str):
         return _guard(lambda: service().get(plan_id))
@@ -70,6 +75,10 @@ def build_router(plans: PlanService | None) -> APIRouter:
     @router.post("/{plan_id}/rollback")
     def rollback(plan_id: str, body: Approve):
         return _guard(lambda: service().rollback(plan_id, body.hash))
+
+    @router.post("/{plan_id}/cancel")
+    def cancel(plan_id: str):
+        return _guard(lambda: service().cancel(plan_id))
 
     @router.post("/{plan_id}/reject")
     def reject(plan_id: str):
