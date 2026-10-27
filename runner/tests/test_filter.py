@@ -137,3 +137,14 @@ def test_pure_loops_and_plain_templates_stay_allowed():
 def test_other_vmids_and_addresses_are_not_confused_with_protected_ones():
     result = F.check([{"hosts": "pve", "tasks": [{"command": "qm list"}, {"command": "pct start 1050"}]}])
     assert result.ok, result.errors
+
+
+def test_firewall_rules_may_reference_the_management_address_var_but_not_write_it():
+    from app.plans.filter import PlanFilter
+
+    plays = [{"hosts": "media", "tasks": [{"ansible.builtin.template": {"src": "files/nftables.conf.j2", "dest": "/etc/nftables.conf"}}]}]
+    check = PlanFilter({"media"}, set(), (), ("10.0.0.5",)).check
+    by_var = check(plays, {"files/nftables.conf.j2": "ip saddr {{ ib_management_address }} tcp dport 22 accept"})
+    assert by_var.ok, by_var.errors
+    literal = check(plays, {"files/nftables.conf.j2": "ip saddr 10.0.0.5 tcp dport 22 accept"})
+    assert not literal.ok

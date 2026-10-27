@@ -96,11 +96,14 @@ Do not keep the runner's own secrets (vault password, SSH keys) in a service the
 
 ## Managed roles
 
+Both roles that touch sshd reload it with `systemctl try-reload-or-restart ssh.service`, which also works on guests that run sshd through `ssh.socket` (Debian 13 LXC).
+
 The roles in this repo's `ansible/roles` ship with the runner (mounted read-only at `MANAGED_ROLES_DIR`, default `/app/managed-roles`) and are copied into every bundle next to `iac/roles`. A plan applies them by name:
 
 | Role | What it does |
 |------|--------------|
 | `ib_access` | The runner's access on a target. `ib_identity: agent` adds the single `agent` user, and `ib_remove_legacy: true` removes `diag` and `ansible`. See [Identities](identities.md). |
+| `ib_dns` | Fixed DNS servers on a DHCP guest (`ib_dns_servers`, required IPv4 list; optional `ib_dns_search`): dhclient keeps them at every renewal (`supersede`), `/etc/resolv.conf` uses them at once and, on an LXC, Proxmox stops rewriting it (`/etc/.pve-ignore.resolv.conf`). Guests whose DHCP client is not dhclient are refused with a message. |
 | `baseline` | Every guest: the admin user (`baseline_admin_keys` is required), sudo, root SSH and password login off, the QEMU guest agent on VMs, unattended upgrades and the time zone. It refuses to run while the runner connects as root. |
 
 The runner adds these host vars to the bundle inventory for every target, so plans never pass keys or addresses themselves. The bundle hash covers them, like every other byte.
@@ -108,7 +111,7 @@ The runner adds these host vars to the bundle inventory for every target, so pla
 | Var | Value |
 |-----|-------|
 | `ib_kind`, `ib_vmid` | From the inventory. `ib_vmid` is only set for VMs and LXCs. |
-| `ib_management_address` | The first address in `MANAGEMENT_ADDRESSES`. |
+| `ib_management_address` | The first address in `MANAGEMENT_ADDRESSES`. Plans may reference it, e.g. in a firewall rule that lets the runner in (`ip saddr {{ ib_management_address }} tcp dport 22 accept`); writing the address itself is still refused. |
 | `ib_diag_pubkey`, `ib_ansible_pubkey` | The public halves of the runner's read and write keys, from `ssh-keygen -y`. A var is left out when its key file is missing. |
 | `ib_diag_source` | `{{ playbook_dir }}/managed/ib_diag.py`: the runner's own `ib-diag`, copied into the bundle. Plan files cannot be written under `managed/`. |
 

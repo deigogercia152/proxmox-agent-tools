@@ -14,6 +14,11 @@ Formato: una entrada por cambio visible para quien opera el runner. Lo más nuev
 - Aviso en el informe si el playbook toca nftables, iptables, ufw o firewalld.
 - El resultado del plan incluye `stdout`/`stderr` (truncados a 2000 caracteres y redactados) de las tareas `debug` y de las marcadas con `vars: {ib_show_output: true}` o la etiqueta `ib_show_output`.
 
+### Roles gestionados
+- `ib_access` y `baseline` recargan ssh con `systemctl try-reload-or-restart ssh.service`: ya no fallan en Debian 13 con `ssh.socket`.
+- Nuevo rol `ib_dns`: DNS fijos en un guest con DHCP (`supersede` en dhclient, `resolv.conf` inmediato y `.pve-ignore.resolv.conf` en LXC).
+- Documentado que los planes pueden usar `{{ ib_management_address }}` (ya existía) en reglas de cortafuegos; escribir la IP sigue prohibido.
+
 ### Notas del vault
 - El token de `preview_doc_note` guarda el contenido: `create_doc_note(note, token)` y `update_doc_note(note, token)` ya no lo reenvían.
 - Lotes: `preview_doc_batch([...])` da un solo token y un resumen por nota; `apply_doc_batch(token)` escribe todo o nada con una aprobación (`POST /docs/batch` en el runner).

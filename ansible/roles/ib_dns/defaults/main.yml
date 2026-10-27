@@ -1,0 +1,5 @@
+# DNS servers this guest must use, whatever the DHCP server hands out (e.g. a router that gives 9.9.9.9).
+# Required: IPv4 addresses, in order of preference.
+ib_dns_servers: []
+# Search domain written with them; empty for none.
+ib_dns_search: ""

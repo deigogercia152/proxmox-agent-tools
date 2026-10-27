@@ -1,0 +1,51 @@
+# Fixed DNS servers on a DHCP guest. `pct set --nameserver` is not enough: dhclient rewrites
+# /etc/resolv.conf with the DHCP server's DNS at every lease renewal. This role makes dhclient
+# keep these servers (supersede) and, on an LXC, stops Proxmox from rewriting the file too.
+- name: ib_dns - servers are required IPv4 addresses
+  ansible.builtin.assert:
+    that:
+      - ib_dns_servers | length > 0
+      - ib_dns_servers | select('match', '^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$') | list | length == ib_dns_servers | length
+    fail_msg: "Set ib_dns_servers to a list of IPv4 addresses, e.g. ['192.168.20.1']."
+
+- name: ib_dns - look for dhclient
+  ansible.builtin.stat:
+    path: /etc/dhcp/dhclient.conf
+  register: ib_dns_dhclient
+
+- name: ib_dns - this role handles dhclient only
+  ansible.builtin.assert:
+    that: ib_dns_dhclient.stat.exists
+    fail_msg: "No /etc/dhcp/dhclient.conf on this guest: its DHCP client is not dhclient (systemd-networkd?). Not handled yet."
+
+- name: ib_dns - dhclient keeps these servers at every renewal
+  ansible.builtin.lineinfile:
+    path: /etc/dhcp/dhclient.conf
+    regexp: '^\s*supersede domain-name-servers '
+    line: "supersede domain-name-servers {{ ib_dns_servers | join(', ') }};"
+    backup: true
+
+- name: ib_dns - dhclient keeps the search domain
+  ansible.builtin.lineinfile:
+    path: /etc/dhcp/dhclient.conf
+    regexp: '^\s*supersede domain-search '
+    line: 'supersede domain-search "{{ ib_dns_search }}";'
+  when: ib_dns_search | length > 0
+
+- name: ib_dns - Proxmox does not rewrite resolv.conf of this container
+  ansible.builtin.copy:
+    content: "# Managed by the ib_dns role: Proxmox leaves /etc/resolv.conf alone.\n"
+    dest: /etc/.pve-ignore.resolv.conf
+    owner: root
+    group: root
+    mode: "0644"
+  when: ib_kind | default('') == 'lxc'
+
+- name: ib_dns - resolv.conf uses them now, before the next renewal
+  ansible.builtin.template:
+    src: resolv.conf.j2
+    dest: /etc/resolv.conf
+    owner: root
+    group: root
+    mode: "0644"
+    follow: false
