@@ -73,6 +73,11 @@ def _units(*args: str) -> None:
         raise CatalogError("systemctl takes unit names only, no options")
 
 
+def _getent(*args: str) -> None:
+    if not args or args[0] not in ("passwd", "group", "hosts", "ahosts", "ahostsv4", "ahostsv6", "services"):
+        raise CatalogError("getent reads passwd, group, hosts or services only (never shadow)")
+
+
 def _vmid(*args: str) -> None:
     if len(args) != 1 or not args[0].isdigit():
         raise CatalogError("exactly one VMID")
@@ -91,7 +96,7 @@ ALLOWED: dict[tuple[str, ...], Callable[..., None]] = {
     ("systemctl", "is-enabled"): _units,
     ("systemctl", "status"): _units,
     ("systemctl", "show"): _units,
-    ("getent",): _any,
+    ("getent",): _getent,
     ("id",): _any,
     ("dpkg", "-l"): _any,
     ("apt-cache", "policy"): _any,

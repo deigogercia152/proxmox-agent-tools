@@ -473,13 +473,7 @@ class PlanService:
                 )
             if bundle.digest(self._dir / plan_id / "bundle") != state["hash"]:
                 raise PlanConflict("The plan bundle changed on disk after the rehearsal. Nothing was applied.")
-            busy = [s for s in self._states() if s.get("status") in _BUSY and self._conflicts(state, s)]
-            if busy:
-                other = busy[0]
-                raise PlanConflict(
-                    f"Plan {other['id']} is still applying on {', '.join(other.get('targets') or [])}; wait for it "
-                    f"to finish or cancel it with cancel_plan."
-                )
+            self._ensure_free(state)
             self._cancels[plan_id] = threading.Event()
             state.update(status="applying", approved_at=time.time())
             self._save(state)
@@ -488,6 +482,16 @@ class PlanService:
         else:
             self._apply(plan_id)
         return self.get(plan_id)
+
+    def _ensure_free(self, state: dict[str, Any]) -> None:
+        """Refuse while another plan applies or rolls back on the same targets. Call it holding the lock."""
+        busy = [s for s in self._states() if s.get("status") in _BUSY and s["id"] != state["id"] and self._conflicts(state, s)]
+        if busy:
+            other = busy[0]
+            raise PlanConflict(
+                f"Plan {other['id']} is still {other['status']} on {', '.join(other.get('targets') or [])}; wait "
+                f"for it to finish or cancel it with cancel_plan."
+            )
 
     def cancel(self, plan_id: str) -> dict[str, Any]:
         """Stop a plan: a running apply is killed (with its ssh children); a rehearsed one can no longer be applied."""
@@ -534,6 +538,7 @@ class PlanService:
                 raise PlanConflict("The approved hash does not match this plan. Nothing was rolled back.")
             if state["status"] not in self._ROLLBACKABLE or not state.get("snapshots_taken"):
                 raise PlanConflict(f"Plan {plan_id} ({state['status']}) has nothing to roll back.")
+            self._ensure_free(state)
             state["status"] = "rolling_back"
             self._save(state)
         try:

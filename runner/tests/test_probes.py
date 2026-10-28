@@ -26,7 +26,8 @@ def _task(name, command, **extra):
 @pytest.mark.parametrize(
     "command",
     ["pct config 1001", {"argv": ["lxc-info", "-n", "1001", "-iH"]}, "cat /etc/default/grub", "stat /dev/dri/renderD128",
-     "systemctl is-active ssh.socket", "apt-cache policy jellyfin", "ip -br addr"],
+     "systemctl is-active ssh.socket", "apt-cache policy jellyfin", "ip -br addr", "getent passwd jellyfin",
+     "getent group render"],
 )  # fmt: skip
 def test_read_only_commands_become_probes(command):
     plays = [{"hosts": "pve", "tasks": [_task("look", command)]}]
@@ -47,6 +48,8 @@ def test_read_only_commands_become_probes(command):
         {"name": "shell", "ansible.builtin.shell": "pct config 1001", "vars": {"ib_probe": True}},
         _task("rm", "rm -rf /"),
         _task("two vmids", "pct config 1001 1002"),
+        _task("hashes", "getent shadow"),
+        _task("group hashes", "getent gshadow root"),
     ],
 )
 def test_anything_else_marked_as_probe_is_refused(task):

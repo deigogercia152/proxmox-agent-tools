@@ -324,6 +324,20 @@ def test_rollback_shows_the_snapshots_and_needs_the_plan_hash(env):
     assert ansible.hooks.events[-1] == "rollback"
 
 
+def test_rollback_waits_while_another_plan_applies_on_the_same_guest(env):
+    client, ansible, _, plans_dir, _ = env
+    first = _propose(client).json()
+    _approve(client, first)
+    second = _propose(client, title="Other plan", doc_note="documentacion/other.md").json()
+    state_file = plans_dir / second["id"] / "state.json"
+    state = json.loads(state_file.read_text())
+    state_file.write_text(json.dumps({**state, "status": "applying"}))  # as if its apply were running
+    preview = client.get(f"/plans/{first['id']}/rollback", headers=AUTH).json()
+    refused = client.post(f"/plans/{first['id']}/rollback", json={"hash": preview["hash"]}, headers=AUTH)
+    assert refused.status_code == 409 and second["id"] in refused.json()["detail"]
+    assert "rollback" not in ansible.hooks.events
+
+
 def test_a_plan_title_mentioning_applying_does_not_block_approvals(env):
     # Only a plan whose status is "applying" blocks others, not one that mentions the word.
     client, _, _, _, _ = env

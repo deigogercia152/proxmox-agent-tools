@@ -129,6 +129,36 @@ def test_rejects_plan_files_that_act_on_the_runner(path, content):
     assert not F.check(play({"debug": {"msg": 1}}), {path: content}).ok
 
 
+@pytest.mark.parametrize(
+    "task",
+    [
+        # Plan files are only scanned for lookups: tasks loaded from them would skip every task rule.
+        {"ansible.builtin.include_tasks": {"file": "files/t.yml"}},
+        {"import_tasks": "files/t.yml"},
+        {"include_role": {"name": "files/evil"}},
+        {"ansible.builtin.import_role": {"name": "../roles/x"}},
+        # action: hides the real module from the module checks.
+        {"action": {"module": "add_host", "name": "x"}},
+        {"action": {"module": "ansible.builtin.slurp", "path": "/etc/shadow"}},
+        # synchronize runs rsync on the runner, and rsync_opts can set the command it starts.
+        {"ansible.posix.synchronize": {"src": "files/x", "dest": "/tmp", "rsync_opts": ["--rsh=sh -c id"]}},
+    ],
+)
+def test_rejects_tasks_that_escape_the_task_checks(task):
+    t = "- command: id\n  delegate_to: localhost\n  check_mode: false\n"
+    assert not F.check(play(task), {"files/t.yml": t}).ok
+
+
+def test_repo_roles_and_module_args_named_action_stay_allowed():
+    result = F.check(
+        play(
+            {"include_role": {"name": "ib_access"}},
+            {"ansible.builtin.iptables": {"chain": "INPUT", "action": "insert", "jump": "ACCEPT"}},
+        )
+    )
+    assert result.ok, result.errors
+
+
 def test_pure_loops_and_plain_templates_stay_allowed():
     result = F.check(play({"debug": {"msg": "{{ item | upper }}"}, "with_items": ["a", "b"]}, vars={"x": "{{ inventory_hostname }}"}))
     assert result.ok, result.errors
