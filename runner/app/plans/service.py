@@ -489,8 +489,8 @@ class PlanService:
         if busy:
             other = busy[0]
             raise PlanConflict(
-                f"Plan {other['id']} is still {other['status']} on {', '.join(other.get('targets') or [])}; wait "
-                f"for it to finish or cancel it with cancel_plan."
+                f"Plan {other['id']} is still applying on {', '.join(other.get('targets') or [])}; wait for it "
+                f"to finish or cancel it with cancel_plan."
             )
 
     def cancel(self, plan_id: str) -> dict[str, Any]:
