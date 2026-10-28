@@ -35,6 +35,8 @@ The `claude` service runs `claude remote-control` on the `mcp` network only: it 
 
    It checks both env files, creates `./claude-data` (the login and the workspace trust live there), builds the image, opens Claude Code once to log in if there is no login yet (`/login`, accept the workspace trust, check `/mcp`, then `/exit`), starts the container and prints the Remote Control URL.
 
+After the first login, `docker compose --profile claude up -d` starts it too, and `--profile webui --profile claude` starts it next to Open WebUI.
+
 Day to day:
 
 | Command | What it does |
@@ -54,6 +56,7 @@ Faster to try, much weaker: Claude Code runs as your user, next to this repo, th
 
    ```bash
    docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.mcp-host.yml --profile mcp up -d
+   # add --profile webui to keep Open WebUI running next to it
    ```
 
 2. Run Claude Code from the `claude/` folder with the keys and the loopback URLs exported:
@@ -76,7 +79,7 @@ It is drawn by the terminal that runs Claude Code (`docker attach claude`, or yo
 
 ## Stop using it
 
-Everything is behind the `mcp` and `claude` compose profiles, so the default stack (`docker compose up -d`) does not start it. To stop it:
+Everything is behind the `mcp` and `claude` compose profiles, so `docker compose --profile webui up -d` does not start it. To stop it:
 
 ```bash
 scripts/ib-claude down    # stops claude and mcp-actions; Open WebUI keeps working

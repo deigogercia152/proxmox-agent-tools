@@ -14,8 +14,18 @@ echo "VAULT_UID=$(stat -c %u vault)" >> .env
 echo "VAULT_GID=$(stat -c %g vault)" >> .env
 mkdir -p runner-data && chown "$(stat -c %u:%g vault)" runner-data iac
 # secrets/ and iac/inventory.yml: see docs/bootstrap.md (keys must be readable by VAULT_UID)
-docker compose up -d --build
+docker compose --profile webui up -d --build
 ```
+
+Each front end is a compose profile; tools-server and the runner start with any of them:
+
+| Command | Starts |
+|---|---|
+| `docker compose --profile webui up -d` | Open WebUI, LiteLLM and tool-sync |
+| `docker compose --profile claude up -d` | The Claude Code container and mcp-actions ([claude-code.md](claude-code.md); the first time use `scripts/ib-claude up` to log in) |
+| `docker compose --profile webui --profile claude up -d` | Everything |
+
+Add `--build` after a `git pull`. A plain `docker compose up -d` starts only tools-server and the runner.
 
 Three different keys: `TOOLS_API_KEY` (Open WebUI → tools-server), `RUNNER_READ_KEY` (tools-server → runner, diagnostics only) and `RUNNER_API_KEY` (native tool → runner: writes and plans).
 
@@ -130,4 +140,4 @@ The runner keeps a git repository in the vault root (`/opt/infra-brain/vault/.gi
 - [ ] `secrets/` is mode 700 and only the runner mounts it; `ALLOW_PCT_REMOTE=false` until CVE-2026-16658 is fixed in the installed collection.
 - [ ] No Open WebUI code execution backend (Jupyter) is attached to the `tools` or `runner` networks.
 - [ ] Nothing in compose mounts `/var/run/docker.sock` or `/opt/infra-brain`; Open WebUI mounts neither `iac/` nor `secrets/`.
-- [ ] Tool code changes only through git + `docker compose up -d --build` run by you.
+- [ ] Tool code changes only through git + `docker compose --profile webui up -d --build` (or your profiles) run by you.

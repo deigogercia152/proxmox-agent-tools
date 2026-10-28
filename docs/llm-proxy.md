@@ -24,11 +24,11 @@ GPT connections stay direct: OpenAI caches automatically.
 cd /opt/infra-brain
 cp config/litellm.env.example config/litellm.env   # ANTHROPIC_API_KEY, LITELLM_MASTER_KEY
 chmod 600 config/litellm.env
-docker compose up -d
+docker compose --profile webui up -d
 docker compose logs litellm | tail -n 20            # should end with the proxy listening on port 4000
 ```
 
-`config/litellm.env` is required: `docker compose up` fails without it, so the proxy never runs without
+`config/litellm.env` is required: `docker compose --profile webui up` fails without it, so the proxy never runs without
 its key.
 
 Then in Open WebUI (as admin):
