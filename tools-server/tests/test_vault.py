@@ -61,6 +61,8 @@ def test_total_output_is_capped_and_the_cut_note_is_flagged(tmp_path):
     assert docs["a.md"]["truncated"] is False
     assert docs["b.md"]["truncated"] is True
     assert docs["b.md"]["content"].count("y") == 10  # only what fits in the budget
+    # A cut note has no sha256: an update built on its partial text would drop the rest of the note.
+    assert docs["a.md"]["sha256"] and docs["b.md"]["sha256"] is None
 
 
 def test_missing_folder_is_an_error(tmp_path):

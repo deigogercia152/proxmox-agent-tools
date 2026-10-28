@@ -29,7 +29,7 @@ def build_router(settings: Settings) -> APIRouter:
     def read_docs(topic: str = _TOPIC):
         """
         Search the Home Lab documentation (services, incidents, deployments).
-        Results can be truncated; use read_note to get a full note before editing it.
+        Results can be truncated (a cut note has no sha256); use read_note to get a full note before editing it.
         """
         return _guard(lambda: search_notes(settings.vault_dir, settings.docs_folder, topic))
 

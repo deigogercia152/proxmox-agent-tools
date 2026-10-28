@@ -68,7 +68,8 @@ def search_notes(vault: Path, folder: str, topic: str) -> dict:
         truncated = used + len(text) > MAX_CHARS
         if truncated:
             text = text[: max(0, MAX_CHARS - used)] + "\n[... truncated ...]"
-        results.append({"file": rel.as_posix(), "sha256": digest, "truncated": truncated, "content": text})
+        # No sha256 for a cut note: an update built on its partial text would drop the rest of it.
+        results.append({"file": rel.as_posix(), "sha256": None if truncated else digest, "truncated": truncated, "content": text})
         used += len(text)
         if used >= MAX_CHARS:
             break
