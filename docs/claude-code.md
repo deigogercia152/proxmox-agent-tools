@@ -27,23 +27,24 @@ The `claude` service runs `claude remote-control` on the `mcp` network only: it 
 
 1. Generate `MCP_ACTIONS_API_KEY` with `openssl rand -hex 32` and write `config/mcp-actions.env` from its example (it also takes the runner write key `RUNNER_API_KEY`).
 2. Write `config/claude.env` from [`config/claude.env.example`](../config/claude.env.example): the same `TOOLS_API_KEY` and `MCP_ACTIONS_API_KEY`.
-3. Build and log in once, interactively. The login and the workspace trust are stored in `./claude-data`:
+3. Start it, then open the session from the Claude app (Code) or claude.ai/code:
 
    ```bash
-   mkdir -p claude-data && sudo chown 1000:1000 claude-data
-   docker compose --profile claude build claude
-   docker compose --profile claude run --rm -it claude claude
-   # inside: /login (open the URL, paste the code), accept the workspace trust, check /mcp, then /exit
+   scripts/ib-claude up
    ```
 
-4. Start it, then open the session from the Claude app (Code) or claude.ai/code:
+   It checks both env files, creates `./claude-data` (the login and the workspace trust live there), builds the image, opens Claude Code once to log in if there is no login yet (`/login`, accept the workspace trust, check `/mcp`, then `/exit`), starts the container and prints the Remote Control URL.
 
-   ```bash
-   docker compose --profile claude up -d
-   docker attach claude    # shows the Remote Control URL; detach with Ctrl-P Ctrl-Q, not Ctrl-C
-   ```
+Day to day:
 
-Pin the Claude Code version you tested with `--build-arg CLAUDE_CODE_VERSION=<version>`; rebuild to update.
+| Command | What it does |
+|---|---|
+| `scripts/ib-claude url` | Print the Remote Control URL again. |
+| `scripts/ib-claude attach` | The live session in this terminal; detach with Ctrl-P Ctrl-Q, never Ctrl-C. |
+| `scripts/ib-claude login` | Log in again, e.g. after the login expired. |
+| `scripts/ib-claude update` | Rebuild with the latest Claude Code and restart; `CLAUDE_CODE_VERSION=x.y.z scripts/ib-claude update` pins the version you tested. |
+| `scripts/ib-claude down` | Stop `claude` and `mcp-actions` only; Open WebUI and the rest keep running. |
+| `scripts/ib-claude status` | State of both containers. |
 
 ## Option B: Claude Code installed on the VM
 
@@ -75,13 +76,13 @@ It is drawn by the terminal that runs Claude Code (`docker attach claude`, or yo
 
 ## Stop using it
 
-Everything is behind the `mcp` and `claude` compose profiles, so the default stack does not start it. To go back:
+Everything is behind the `mcp` and `claude` compose profiles, so the default stack (`docker compose up -d`) does not start it. To stop it:
 
 ```bash
-docker compose --profile claude down    # stops claude and mcp-actions (and the rest of the stack)
-git checkout feat/nl-management
-docker compose up -d --build            # tools-server is rebuilt without the MCP endpoint
+scripts/ib-claude down    # stops claude and mcp-actions; Open WebUI keeps working
 ```
+
+The `/mcp` endpoint of tools-server stays, behind its `TOOLS_API_KEY`; nothing reaches it without the `mcp` network.
 
 `claude-data/`, `config/claude.env` and `config/mcp-actions.env` are git-ignored and stay on disk; delete them to remove the Claude login.
 
