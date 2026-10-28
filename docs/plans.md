@@ -42,7 +42,7 @@ approve ─▶ hash + bytes on disk verified ─▶ snapshots ─▶ apply (stop
 | `check_mode: false` | That task would run for real during the rehearsal. |
 | `local_action`, `connection`, `delegate_to` the runner, `ansible_*` variables, `add_host`, `action:` (write the module as the task key), `synchronize` (runs rsync on the runner) | These switch execution to the runner or bypass the target check. |
 | Absolute or `..` paths in `src`, `dir`, `include_*`, `vars_files`, `script` (string or `cmd`); `k=v` module strings; `fetch` | They would read or write files on the runner, for example copy `/run/secrets/ansible_ssh_key` to a target. |
-| `include_tasks`, `import_tasks` and `include` at all; `include_role` / `import_role` of anything but a plain repo role name | Plan files are only scanned for lookups: tasks loaded from them would skip every check in this table. Put the tasks in the playbook. |
+| `include_tasks`, `import_tasks` and `include` at all; `roles:`, `include_role` or `import_role` with anything but a plain repo role name, and never `files` or `templates` (Ansible also finds roles in the playbook's directory) | Plan files are only scanned for lookups: tasks loaded from them would skip every check in this table. Put the tasks in the playbook. |
 | Plan files outside `files/` and `templates/` | Ansible auto-loads `library/`, `*_plugins/`, `group_vars/` and `ansible.cfg` placed next to a playbook. |
 | `secret_*` used without `no_log: true` and `diff: false` | The value would appear in the dialog and reach the model. |
 | References to VMID 105 (`qm … 105`, `/105.conf`, `vm-105-…`) or the management address | Hard rule. This check is a heuristic: at host tier your review is the real fence (ADR R2). |

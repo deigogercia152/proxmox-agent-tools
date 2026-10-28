@@ -137,6 +137,9 @@ def test_rejects_plan_files_that_act_on_the_runner(path, content):
         {"import_tasks": "files/t.yml"},
         {"include_role": {"name": "files/evil"}},
         {"ansible.builtin.import_role": {"name": "../roles/x"}},
+        # Ansible also looks for roles in the playbook's own directory: a role named files is files/tasks/main.yml.
+        {"include_role": {"name": "files"}},
+        {"import_role": {"name": "templates"}},
         # action: hides the real module from the module checks.
         {"action": {"module": "add_host", "name": "x"}},
         {"action": {"module": "ansible.builtin.slurp", "path": "/etc/shadow"}},
@@ -147,6 +150,12 @@ def test_rejects_plan_files_that_act_on_the_runner(path, content):
 def test_rejects_tasks_that_escape_the_task_checks(task):
     t = "- command: id\n  delegate_to: localhost\n  check_mode: false\n"
     assert not F.check(play(task), {"files/t.yml": t}).ok
+
+
+@pytest.mark.parametrize("roles", [["files"], [{"role": "templates"}]])
+def test_plan_file_directories_are_not_roles(roles):
+    plan_tasks = {"files/tasks/main.yml": "- command: id\n  delegate_to: localhost\n"}
+    assert not F.check([{"hosts": "media", "roles": roles}], plan_tasks).ok
 
 
 def test_repo_roles_and_module_args_named_action_stay_allowed():

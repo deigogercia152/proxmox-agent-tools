@@ -98,6 +98,14 @@ def _is_bundle_path(value: Any) -> bool:
     return not (value.startswith(("/", "~", "\\")) or ".." in re.split(r"[/\\]", value) or "{{" in value)
 
 
+def _role_error(name: Any) -> str | None:
+    """Why `name` is not a role from the IaC repo, or None. Ansible also looks for roles in the playbook's own
+    directory, so a role named after a plan directory (files, templates) would load the plan's files as tasks."""
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9_]+", name) or name + "/" in BUNDLE_FILE_DIRS:
+        return f"role {name!r} must be a plain role name from the IaC repo."
+    return None
+
+
 def _strings(node: Any) -> Iterable[str]:
     if isinstance(node, str):
         yield node
@@ -166,9 +174,9 @@ class PlanFilter:
             for i, task in enumerate(play.get(section) or [], 1):
                 self._task(task, f"{where} {section}[{i}]", result)
         for role in play.get("roles") or []:
-            name = role.get("role", role.get("name")) if isinstance(role, dict) else role
-            if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9_]+", name):
-                result.errors.append(f"{where}: role {name!r} must be a plain role name from the IaC repo.")
+            error = _role_error(role.get("role", role.get("name")) if isinstance(role, dict) else role)
+            if error:
+                result.errors.append(f"{where}: {error}")
 
     def _mapping(self, node: Any, where: str, result: FilterResult) -> None:
         """Rules that apply at any depth: forbidden keywords, ansible_* overrides, controller paths."""
@@ -237,9 +245,9 @@ class PlanFilter:
                 result.errors.append(f"{where}: module '{short}' is not allowed ({reason}).")
             args = task[module]
             if short in ("include_role", "import_role"):
-                name = args.get("name") if isinstance(args, dict) else args
-                if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9_]+", name):
-                    result.errors.append(f"{where}: role {name!r} must be a plain role name from the IaC repo.")
+                error = _role_error(args.get("name") if isinstance(args, dict) else args)
+                if error:
+                    result.errors.append(f"{where}: {error}")
             if short == "script":
                 script = args if isinstance(args, str) else (args or {}).get("cmd") or (args or {}).get("free_form") or ""
                 words = str(script).split()

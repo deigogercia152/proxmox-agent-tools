@@ -48,7 +48,7 @@ case "${1:-}" in
         need_env mcp-actions RUNNER_API_KEY
         if [ ! -d claude-data ]; then
             mkdir claude-data
-            sudo chown 1000:1000 claude-data  # the image's node user
+            [ "$(id -u):$(id -g)" = "1000:1000" ] || sudo chown 1000:1000 claude-data  # the image's node user
         fi
         compose build claude
         logged_in || login

@@ -485,7 +485,7 @@ class PlanService:
 
     def _ensure_free(self, state: dict[str, Any]) -> None:
         """Refuse while another plan applies or rolls back on the same targets. Call it holding the lock."""
-        busy = [s for s in self._states() if s.get("status") in _BUSY and s["id"] != state["id"] and self._conflicts(state, s)]
+        busy = [s for s in self._states() if s.get("status") in _BUSY and s.get("id") != state["id"] and self._conflicts(state, s)]
         if busy:
             other = busy[0]
             raise PlanConflict(
