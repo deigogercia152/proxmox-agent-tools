@@ -8,7 +8,7 @@ description: Escribir o reorganizar la documentación del vault (fichas de máqu
 Las reglas mandan: `read_guidelines("documentacion")` (nota `buenas-practicas/documentacion.md`) al empezar. Esta skill es la lista de comprobación, no las sustituye.
 
 ## Antes de escribir
-- [ ] `list_notes("documentacion", details=true)`: localiza las notas por título, `tipo`, `maquinas` y enlaces. Abre con `read_note` solo las que vas a tocar.
+- [ ] `list_notes("documentacion/<carpeta>", details=true)` con la carpeta más estrecha que sirva (`maquinas`, `cambios`…): localiza las notas por título, `tipo`, `maquinas` y enlaces. Abre con `read_note` solo las que vas a tocar.
 - [ ] Lo que no has comprobado tú va marcado *según el usuario* o *no verificado*.
 - [ ] Nada de secretos: nómbralos (`secret_<nombre>`), nunca su valor.
 

@@ -44,8 +44,8 @@ def _load(path: Path) -> tuple[str, str]:
     return data.decode("utf-8"), hashlib.sha256(data).hexdigest()
 
 
-def search_notes(vault: Path, folder: str, topic: str) -> dict:
-    """Return the .md and .canvas notes under `vault/folder` that match `topic`."""
+def search_notes(vault: Path, folder: str, topic: str, skip: str = "") -> dict:
+    """Return the .md and .canvas notes under `vault/folder` that match `topic`, leaving out the subfolder `skip`."""
     base = vault / folder
     if not base.is_dir():
         raise VaultNotFound(f"Directory not found: {folder}/")
@@ -59,6 +59,8 @@ def search_notes(vault: Path, folder: str, topic: str) -> dict:
         if not is_visible_note(root, path):
             continue
         rel = path.relative_to(root)
+        if skip and rel.is_relative_to(Path(folder) / skip):
+            continue
         try:
             text, digest = _load(path)
         except (OSError, UnicodeDecodeError):

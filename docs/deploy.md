@@ -117,6 +117,33 @@ VAULT_SYNC_STATUS=/data/vault-sync/status.json
 
 Without these two variables nothing changes: the timer syncs every 2 minutes and `vault_sync_status` lists only the conflict copies the runner sees in the vault.
 
+## Dev session at boot (optional)
+
+The Claude Code session that develops this repo runs in tmux on the management VM. This unit starts it at boot, so a power cut does not leave it dead. It continues the last conversation in this directory, or starts a fresh one when there is none; `/clear` stays your call.
+
+```ini
+# /etc/systemd/system/claude-dev-tmux.service
+[Unit]
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=forking
+User=root
+Environment=HOME=/root
+WorkingDirectory=/opt/infra-brain
+ExecStart=/usr/bin/tmux new-session -d -s sesion-claude -c /opt/infra-brain "/root/.local/bin/claude --continue || /root/.local/bin/claude; exec bash -l"
+ExecStop=/usr/bin/tmux kill-session -t sesion-claude
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload && sudo systemctl enable claude-dev-tmux.service
+tmux attach -t sesion-claude
+```
+
 
 ## Vault history and sync
 

@@ -25,7 +25,7 @@ for pair in $folders; do
     code=$?
     [ "$code" -eq 0 ] || ok=false
     # Last error-looking lines only: the log can be long and must not carry credentials (-n reads .netrc).
-    errors="$(grep -iE 'error|fail|conflict' "$log" | tail -n 5 | sed 's/\\/\\\\/g; s/"/\\"/g' | paste -sd '|' -)"
+    errors="$(grep -iE 'error|fail|conflict' "$log" | tail -n 5 | sed 's/[[:cntrl:]]/ /g; s/\\/\\\\/g; s/"/\\"/g' | paste -sd '|' -)"
     rm -f "$log"
     results+="${results:+,}{\"folder\":\"$local_dir\",\"exit_code\":$code,\"errors\":\"$errors\"}"
 done

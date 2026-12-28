@@ -28,10 +28,12 @@ def build_router(settings: Settings) -> APIRouter:
     @router.get("/read_docs", operation_id="read_docs", summary="Search Home Lab documentation")
     def read_docs(topic: str = _TOPIC):
         """
-        Search the Home Lab documentation (services, incidents, deployments).
+        Search the Home Lab documentation (services, incidents, deployments). Returns whole notes, so prefer
+        list_notes with a narrow prefix and read_note. Archived notes are left out; list_notes and read_note reach them.
         Results can be truncated (a cut note has no sha256); use read_note to get a full note before editing it.
         """
-        return _guard(lambda: search_notes(settings.vault_dir, settings.docs_folder, topic))
+        # Alphabetically archivo/ comes first: it would use up the output cap before the current notes.
+        return _guard(lambda: search_notes(settings.vault_dir, settings.docs_folder, topic, skip="archivo"))
 
     @router.get("/read_note", operation_id="read_note", summary="Read one full vault note (.md or .canvas)")
     def read_note_tool(
