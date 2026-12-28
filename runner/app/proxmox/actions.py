@@ -10,6 +10,7 @@ import urllib.parse
 from typing import Any, Callable, Protocol
 
 from proxmoxer import ProxmoxAPI
+from proxmoxer.core import ResourceException
 
 from ..core.config import Policy, Settings
 from .schemas import CreateLxc, CreateVm, GuestOptions, PowerAction
@@ -17,6 +18,7 @@ from .schemas import CreateLxc, CreateVm, GuestOptions, PowerAction
 # Ejecting the installer keeps the (empty) CD-ROM drive, as the Proxmox UI does.
 EMPTY_CDROM = "none,media=cdrom"
 CLONE_TIMEOUT_SECONDS = 600
+DESTROY_TIMEOUT_SECONDS = 120
 
 
 class PolicyViolation(Exception):
@@ -25,6 +27,21 @@ class PolicyViolation(Exception):
 
 class GuestNotInPool(PolicyViolation):
     pass
+
+
+class StepFailed(Exception):
+    """A create step failed after Proxmox was called; detail says which step and what was cleaned up."""
+
+    def __init__(self, detail: dict[str, Any]):
+        super().__init__(detail["step"])
+        self.detail = detail
+
+
+def _proxmox_message(exc: Exception) -> str:
+    # Proxmox's own answer is safe to show; other errors (connections, URLs) stay in the runner log.
+    if isinstance(exc, ResourceException):
+        return str(exc)[:500]
+    return f"{type(exc).__name__} (see the runner log)"
 
 
 class ProxmoxWriter(Protocol):
@@ -41,6 +58,7 @@ class ProxmoxWriter(Protocol):
     def clone_vm(self, node: str, template: int, params: dict[str, Any]) -> str: ...
     def wait_task(self, node: str, upid: str, timeout: float) -> None: ...
     def resize_disk(self, node: str, vmid: int, disk: str, size: str) -> Any: ...
+    def destroy_vm(self, node: str, vmid: int) -> str: ...
 
 
 class TaskFailed(Exception):
@@ -101,6 +119,9 @@ class ProxmoxApiWriter:
 
     def resize_disk(self, node: str, vmid: int, disk: str, size: str) -> Any:
         return self._api.nodes(node).qemu(vmid).resize.put(disk=disk, size=size)
+
+    def destroy_vm(self, node: str, vmid: int) -> str:
+        return self._api.nodes(node).qemu(vmid).delete(purge=1)
 
 
 def _as_int(value: Any) -> int | None:
@@ -296,14 +317,33 @@ class ActionService:
         if req.dry_run:
             return {"operation": "create_vm", "dry_run": True, "plan": plan}
         node, w = p.node, self._writer
-        upid = w.clone_vm(node, req.template, clone)
-        w.wait_task(node, upid, CLONE_TIMEOUT_SECONDS)
-        w.set_config(node, "qemu", vmid, config, [])
-        w.resize_disk(node, vmid, resize["disk"], resize["size"])
+        step = "clone"
+        try:
+            upid = w.clone_vm(node, req.template, clone)
+            w.wait_task(node, upid, CLONE_TIMEOUT_SECONDS)
+            step = "config"
+            w.set_config(node, "qemu", vmid, config, [])
+            step = "resize"
+            w.resize_disk(node, vmid, resize["disk"], resize["size"])
+        except Exception as exc:
+            # Only a clone this call finished is destroyed: a failed or unfinished clone is left alone.
+            cleanup = self._destroy_clone(vmid) if step != "clone" else f"Nothing destroyed: check whether VM {vmid} exists"
+            raise StepFailed(_failure(step, vmid, exc, cleanup)) from exc
         result = {"operation": "create_vm", "dry_run": False, "plan": plan, "upid": upid}
         if req.start:
-            result["start_upid"] = w.power(node, "qemu", vmid, "start")
+            try:
+                result["start_upid"] = w.power(node, "qemu", vmid, "start")
+            except Exception as exc:
+                raise StepFailed(_failure("start", vmid, exc, f"VM {vmid} is configured and kept stopped")) from exc
         return result
+
+    def _destroy_clone(self, vmid: int) -> str:
+        node, w = self._policy.node, self._writer
+        try:
+            w.wait_task(node, w.destroy_vm(node, vmid), DESTROY_TIMEOUT_SECONDS)
+        except Exception as exc:
+            return f"VM {vmid} could not be destroyed ({_proxmox_message(exc)}): remove it by hand"
+        return f"VM {vmid} was destroyed"
 
     def _pool_guest(self, vmid: int) -> dict[str, Any]:
         if vmid in self._policy.protected_vmids:
@@ -376,3 +416,13 @@ class ActionService:
         if dry_run:
             return {"operation": operation, "dry_run": True, "plan": plan}
         return {"operation": operation, "dry_run": False, "plan": plan, "upid": execute()}
+
+
+def _failure(step: str, vmid: int, exc: Exception, cleanup: str) -> dict[str, Any]:
+    return {
+        "error": "Proxmox API call failed",
+        "step": step,
+        "vmid": vmid,
+        "proxmox_error": _proxmox_message(exc),
+        "cleanup": cleanup,
+    }

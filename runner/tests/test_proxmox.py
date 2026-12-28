@@ -2,6 +2,7 @@ import urllib.parse
 
 import pytest
 from fastapi.testclient import TestClient
+from proxmoxer.core import ResourceException
 
 from app.core.config import Policy, Settings
 from app.main import create_app
@@ -49,6 +50,12 @@ class FakeWriter:
         self.calls = []
         self.configs = {1000: {"hostname": "dns", "cores": 1, "memory": 512, "net0": "name=eth0,bridge=vmbr1,ip=dhcp"}}
         self.task_exit = "OK"
+        # Step name -> exception that step raises, to simulate a Proxmox refusal.
+        self.fail = {}
+
+    def _maybe_fail(self, step):
+        if step in self.fail:
+            raise self.fail[step]
 
     def pool_guests(self, pool):
         assert pool == "ai-managed"
@@ -64,6 +71,7 @@ class FakeWriter:
 
     def power(self, node, kind, vmid, action):
         self.calls.append(("power", node, kind, vmid, action))
+        self._maybe_fail("power")
         return "UPID:pve:power"
 
     def get_config(self, node, kind, vmid):
@@ -71,6 +79,7 @@ class FakeWriter:
 
     def set_config(self, node, kind, vmid, params, delete):
         self.calls.append(("set_config", node, kind, vmid, params, delete))
+        self._maybe_fail("set_config")
 
     def clone_vm(self, node, template, params):
         self.calls.append(("clone_vm", node, template, params))
@@ -83,6 +92,12 @@ class FakeWriter:
 
     def resize_disk(self, node, vmid, disk, size):
         self.calls.append(("resize_disk", node, vmid, disk, size))
+        self._maybe_fail("resize_disk")
+
+    def destroy_vm(self, node, vmid):
+        self.calls.append(("destroy_vm", node, vmid))
+        self._maybe_fail("destroy_vm")
+        return "UPID:pve:destroy"
 
 
 def _client(tmp_path, writer, ssh_public_key=lambda: RUNNER_KEY):
@@ -406,8 +421,58 @@ def test_template_static_ip_and_no_start(env):
 def test_failed_clone_task_stops_before_configuring(env):
     client, writer = env
     writer.task_exit = "clone failed: no space"
-    assert client.post("/proxmox/vm", json=VM_TEMPLATE, headers=AUTH).status_code == 502
+    resp = client.post("/proxmox/vm", json=VM_TEMPLATE, headers=AUTH)
+    assert resp.status_code == 502
+    assert resp.json()["detail"]["step"] == "clone"
+    # Nothing the runner knows it created, so nothing is destroyed.
     assert [c[0] for c in writer.calls] == ["clone_vm", "wait_task"]
+
+
+SDN_REFUSED = ResourceException(403, "Forbidden", "", errors=None)
+SDN_REFUSED.args = ("403 Forbidden: Permission check failed (/sdn/zones/localnetwork/vmbr0, SDN.Use)",)
+
+
+@pytest.mark.parametrize(("failing", "step"), [("set_config", "config"), ("resize_disk", "resize")])
+def test_a_step_failing_after_the_clone_destroys_the_clone_and_says_why(env, failing, step):
+    client, writer = env
+    writer.fail[failing] = SDN_REFUSED
+    resp = client.post("/proxmox/vm", json=VM_TEMPLATE, headers=AUTH)
+    assert resp.status_code == 502
+    assert resp.json()["detail"] == {
+        "error": "Proxmox API call failed",
+        "step": step,
+        "vmid": 1002,
+        "proxmox_error": "403 Forbidden: Permission check failed (/sdn/zones/localnetwork/vmbr0, SDN.Use)",
+        "cleanup": "VM 1002 was destroyed",
+    }
+    assert writer.calls[-2:] == [("destroy_vm", "pve", 1002), ("wait_task", "pve", "UPID:pve:destroy")]
+    assert "power" not in [c[0] for c in writer.calls]
+
+
+def test_a_failed_cleanup_is_reported_so_the_user_removes_the_vm(env):
+    client, writer = env
+    writer.fail["set_config"] = SDN_REFUSED
+    writer.fail["destroy_vm"] = ResourceException(403, "Forbidden", "", errors=None)
+    detail = client.post("/proxmox/vm", json=VM_TEMPLATE, headers=AUTH).json()["detail"]
+    assert detail["step"] == "config"
+    assert detail["cleanup"].startswith("VM 1002 could not be destroyed (403 Forbidden")
+    assert detail["cleanup"].endswith("remove it by hand")
+
+
+def test_a_failed_start_keeps_the_configured_vm(env):
+    client, writer = env
+    writer.fail["power"] = SDN_REFUSED
+    detail = client.post("/proxmox/vm", json=VM_TEMPLATE, headers=AUTH).json()["detail"]
+    assert (detail["step"], detail["cleanup"]) == ("start", "VM 1002 is configured and kept stopped")
+    assert "destroy_vm" not in [c[0] for c in writer.calls]
+
+
+def test_errors_that_are_not_proxmox_answers_stay_hidden(env):
+    client, writer = env
+    writer.fail["set_config"] = ConnectionError("https://10.0.0.5:8006 token=secret")
+    detail = client.post("/proxmox/vm", json=VM_TEMPLATE, headers=AUTH).json()["detail"]
+    assert detail["proxmox_error"] == "ConnectionError (see the runner log)"
+    assert "secret" not in str(detail)
 
 
 @pytest.mark.parametrize(
