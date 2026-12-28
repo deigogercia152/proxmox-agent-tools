@@ -1,0 +1,7 @@
+# Managed by the ib_dns role (Infra-Brain). dhclient keeps these servers: see /etc/dhcp/dhclient.conf.
+{% if ib_dns_search %}
+search {{ ib_dns_search }}
+{% endif %}
+{% for server in ib_dns_servers %}
+nameserver {{ server }}
+{% endfor %}

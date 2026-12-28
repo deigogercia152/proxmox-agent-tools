@@ -49,7 +49,7 @@ class Clock:
 
 
 class Harness:
-    def __init__(self):
+    def __init__(self, **settings):
         self.runner = FakeRunner()
         self.clock = Clock()
         self.settings = Settings(
@@ -57,6 +57,7 @@ class Harness:
             runner_url="http://runner:8001",
             runner_api_key=RUNNER_KEY,
             plan_poll_seconds=0,
+            **settings,
         )
         self.tokens = TokenStore(clock=self.clock)
         runner = RunnerClient(self.settings, transport=httpx.MockTransport(self.runner.handler))

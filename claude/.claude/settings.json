@@ -16,25 +16,35 @@
     "allow": [
       "mcp__infra-read",
       "mcp__infra-actions__get_proxmox_policy",
+      "mcp__infra-actions__runner_status",
+      "mcp__infra-actions__vault_sync_status",
+      "mcp__infra-actions__vault_sync_now",
       "mcp__infra-actions__preview_doc_note",
+      "mcp__infra-actions__preview_doc_batch",
+      "mcp__infra-actions__preview_move_notes",
+      "mcp__infra-actions__preview_archive_notes",
       "mcp__infra-actions__preview_create_lxc",
       "mcp__infra-actions__preview_create_vm",
       "mcp__infra-actions__preview_set_guest_options",
       "mcp__infra-actions__preview_enroll_guest",
       "mcp__infra-actions__preview_power_guest",
+      "mcp__infra-actions__preview_restart_container",
       "mcp__infra-actions__preview_rollback_plan",
       "mcp__infra-actions__propose_plan",
-      "mcp__infra-actions__get_plan"
+      "mcp__infra-actions__get_plan",
+      "mcp__infra-actions__yolo_status"
     ],
     "ask": [
-      "mcp__infra-actions__create_doc_note",
-      "mcp__infra-actions__update_doc_note",
+      "mcp__infra-actions__move_notes",
+      "mcp__infra-actions__archive_notes",
       "mcp__infra-actions__create_lxc",
       "mcp__infra-actions__create_vm",
       "mcp__infra-actions__set_guest_options",
       "mcp__infra-actions__enroll_guest",
       "mcp__infra-actions__power_guest",
+      "mcp__infra-actions__restart_container",
       "mcp__infra-actions__apply_plan",
+      "mcp__infra-actions__cancel_plan",
       "mcp__infra-actions__rollback_plan"
     ],
     "deny": [
@@ -44,9 +54,36 @@
       "NotebookEdit",
       "WebFetch",
       "WebSearch",
-      "Read",
       "Glob",
-      "Grep"
+      "Grep",
+      "Read(//proc/**)",
+      "Read(//workspace/**)",
+      "Read(//home/node/.claude/.credentials.json)",
+      "Read(//home/node/.claude.json)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__infra-actions__(create_doc_note|update_doc_note|apply_doc_batch|yolo_exec|yolo_write_file)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR}/.claude/hooks/auto-approve-docs.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR}/.claude/hooks/read-uploads-only.py\"",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }

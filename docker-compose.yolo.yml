@@ -1,0 +1,5 @@
+services:
+  runner:
+    volumes:
+      - /var/lib/infra-brain/yolo:/run/ib-yolo:ro
+      - /var/log/infra-brain/yolo:/data/yolo:rw

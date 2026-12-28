@@ -17,7 +17,7 @@ import hashlib
 import ipaddress
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -78,6 +78,8 @@ class EnrollService:
         protected_vmids: tuple[int, ...],
         protected_addresses: tuple[str, ...],
         commit: Callable[[list[str], str], bool],
+        addresses: Callable[[dict[str, Any]], list[str]] | None = None,
+        creation_fingerprints: Callable[[dict[str, Any]], list[str]] | None = None,
     ):
         self._inventory = inventory
         self._main = main_inventory  # the user's iac/inventory.yml, parsed
@@ -88,6 +90,10 @@ class EnrollService:
         self._protected_vmids = set(protected_vmids)
         self._protected_addresses = set(protected_addresses)
         self._commit = commit
+        # address="auto": the guest's IPv4 addresses from Proxmox (LXC interfaces API, or the VM's agent).
+        self._addresses = addresses
+        # SHA256 host key fingerprints Proxmox printed when it created the container (vzcreate log).
+        self._creation_fingerprints = creation_fingerprints
 
     # --- validation -----------------------------------------------------------------
 
@@ -153,11 +159,29 @@ class EnrollService:
 
     # --- enroll ---------------------------------------------------------------------
 
+    def _discover(self, guest: dict[str, Any]) -> str:
+        if self._addresses is None:
+            raise EnrollError("address=auto is not available here; give the guest's IPv4 address.")
+        candidates = []
+        for raw in self._addresses(guest):
+            try:
+                ip = ipaddress.ip_interface(raw).ip
+            except ValueError:
+                continue
+            if ip.version == 4 and not ip.is_loopback and not ip.is_link_local and str(ip) not in self._protected_addresses:
+                candidates.append(str(ip))
+        if not candidates:
+            raise EnrollError(f"Guest {guest.get('vmid')} reports no IPv4 address yet: is it running and has it got one?")
+        return candidates[0]
+
     def enroll(self, req: EnrollRequest) -> dict[str, Any]:
-        self._validate(req)
         guest = next((g for g in self._guests() if int(g.get("vmid", -1)) == req.vmid), None)
         if guest is None:
             raise EnrollError(f"Guest {req.vmid} is not in the AI pool")
+        discovered = req.address == "auto"
+        if discovered:
+            req = replace(req, address=self._discover(guest))
+        self._validate(req)
         kind = "vm" if guest["type"] == "qemu" else "lxc"
         if kind == "vm" and not req.address:
             raise EnrollError("A VM needs its address (the one the runner will SSH to)")
@@ -183,8 +207,20 @@ class EnrollService:
             entry["ib_via"] = via
 
         key_line = fingerprint = None
+        fingerprint_check = None
         if req.address:
             key_line, fingerprint = _fingerprint(self._host_key(guest, via, inv))
+            if kind == "lxc" and self._creation_fingerprints is not None:
+                logged = self._creation_fingerprints(guest)
+                if logged and fingerprint not in logged:
+                    raise EnrollError(
+                        f"The host key at {req.address} ({fingerprint}) is not one Proxmox created for this container "
+                        f"({', '.join(logged)}). Nothing was enrolled: check that address before trusting it."
+                    )
+                fingerprint_check = (
+                    "matches the key Proxmox created for this container" if logged
+                    else "no creation log to compare: compare it on the guest console"
+                )
 
         new = self._with_entry(enrolled, req.name, entry, req.groups)
         try:  # the merged inventory must still parse before anything is written
@@ -203,8 +239,13 @@ class EnrollService:
             "fingerprint": fingerprint,
             "known_hosts": f"{req.address} {key_line}" if key_line else None,
         }
+        if fingerprint_check:
+            result["fingerprint_check"] = fingerprint_check
+        if discovered:
+            result["address_discovered"] = req.address
         # What the confirmation dialog shows (built by the runner, not by the model).
         result["plan"] = {k: result[k] for k in ("target", "kind", "vmid", "groups", "fingerprint")} | {
+            **({"fingerprint_check": fingerprint_check} if fingerprint_check else {}),
             "address": req.address, "users": [entry.get("ib_read_user"), entry.get("ib_write_user")]
         }  # fmt: skip
         if req.dry_run:
@@ -251,6 +292,36 @@ def git_commit(iac_dir: Path) -> Callable[[list[str], str], bool]:
         return git("commit", "-q", "-m", message) == 0
 
     return commit
+
+
+def guest_addresses(api: Any) -> Callable[[dict[str, Any]], list[str]]:
+    """IPv4/IPv6 addresses of a guest: the LXC interfaces API, or the QEMU guest agent."""
+
+    def read(guest: dict[str, Any]) -> list[str]:
+        node, vmid = guest["node"], int(guest["vmid"])
+        if guest["type"] == "lxc":
+            return [r[k] for r in api.nodes(node).lxc(vmid).interfaces.get() for k in ("inet", "inet6") if r.get(k)]
+        rows = api.nodes(node).qemu(vmid).agent("network-get-interfaces").get().get("result", [])
+        return [f"{a['ip-address']}/{a.get('prefix', 32)}" for r in rows for a in r.get("ip-addresses", []) if a.get("ip-address")]
+
+    return read
+
+
+_SHA256 = re.compile(r"SHA256:[A-Za-z0-9+/]{43}")
+
+
+def creation_fingerprints(api: Any) -> Callable[[dict[str, Any]], list[str]]:
+    """Host key fingerprints in the newest vzcreate task log of a container ([] when there is none)."""
+
+    def read(guest: dict[str, Any]) -> list[str]:
+        node, vmid = guest["node"], int(guest["vmid"])
+        tasks = api.nodes(node).tasks.get(vmid=vmid, typefilter="vzcreate", limit=1)
+        if not tasks:
+            return []
+        lines = api.nodes(node).tasks(tasks[0]["upid"]).log.get(limit=1000)
+        return sorted({m.group(0) for row in lines for m in _SHA256.finditer(str(row.get("t", "")))})
+
+    return read
 
 
 def guest_file_reader(api: Any) -> Callable[[str, int, str], str]:

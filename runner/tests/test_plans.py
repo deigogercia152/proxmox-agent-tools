@@ -71,7 +71,7 @@ class FakeAnsible:
         self.apply_fails = False
         self.hooks = None  # shares the hooks' event log, so apply order is observable
 
-    def run(self, bundle, check):
+    def run(self, bundle, check, cancel=None):
         self.calls.append((bundle, check))
         if not check and self.hooks is not None:
             self.hooks.events.append("apply")
@@ -322,6 +322,20 @@ def test_rollback_shows_the_snapshots_and_needs_the_plan_hash(env):
     done = client.post(f"/plans/{plan['id']}/rollback", json={"hash": preview["hash"]}, headers=AUTH).json()
     assert done["status"] == "rolled_back"
     assert ansible.hooks.events[-1] == "rollback"
+
+
+def test_rollback_waits_while_another_plan_applies_on_the_same_guest(env):
+    client, ansible, _, plans_dir, _ = env
+    first = _propose(client).json()
+    _approve(client, first)
+    second = _propose(client, title="Other plan", doc_note="documentacion/other.md").json()
+    state_file = plans_dir / second["id"] / "state.json"
+    state = json.loads(state_file.read_text())
+    state_file.write_text(json.dumps({**state, "status": "applying"}))  # as if its apply were running
+    preview = client.get(f"/plans/{first['id']}/rollback", headers=AUTH).json()
+    refused = client.post(f"/plans/{first['id']}/rollback", json={"hash": preview["hash"]}, headers=AUTH)
+    assert refused.status_code == 409 and second["id"] in refused.json()["detail"]
+    assert "rollback" not in ansible.hooks.events
 
 
 def test_a_plan_title_mentioning_applying_does_not_block_approvals(env):

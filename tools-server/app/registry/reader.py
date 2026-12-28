@@ -10,6 +10,8 @@ from typing import Any, Callable
 
 TIMEOUT_SECONDS = 10
 MAX_TAGS = 100
+GHCR_PAGE_SIZE = 1000  # the most ghcr.io returns per page
+GHCR_MAX_PAGES = 60  # immich-server had 35 pages (about 12 s) in 2026-11
 _NAME = re.compile(r"[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*){0,2}")
 _TAG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}")
 _MANIFESTS = ", ".join(
@@ -100,13 +102,30 @@ class RegistryReader:
             ]
             order = "newest first"
         else:
-            resp = self._get("GET", f"https://ghcr.io/v2/{repo}/tags/list", headers=self._ghcr_headers(repo))
-            if resp.status_code != 200:
-                raise RegistryError(404, f"ghcr.io/{repo} was not found")
-            names = [t for t in resp.json().get("tags") or [] if not match or match in t]
+            names, complete = self._ghcr_tag_names(repo)
+            names = [t for t in names if not match or match in t]
             tags = [{"tag": t} for t in sorted(names, key=_version_key, reverse=True)[:limit]]
             order = "highest version first (ghcr.io has no dates; use image_digest to pin one)"
+            if not complete:
+                order += f"; only the first {GHCR_MAX_PAGES * GHCR_PAGE_SIZE} tags in name order were read"
         return {"image": f"{registry}/{repo}", "order": order, "tags": tags}
+
+    def _ghcr_tag_names(self, repo: str) -> tuple[list[str], bool]:
+        """Every tag, following the pagination: ghcr.io pages in name order, so new versions come last."""
+        headers = self._ghcr_headers(repo)
+        names: list[str] = []
+        for _ in range(GHCR_MAX_PAGES):
+            params: dict[str, Any] = {"n": GHCR_PAGE_SIZE}
+            if names:
+                params["last"] = names[-1]
+            resp = self._get("GET", f"https://ghcr.io/v2/{repo}/tags/list", params, headers)
+            if resp.status_code != 200:
+                raise RegistryError(404, f"ghcr.io/{repo} was not found")
+            page = resp.json().get("tags") or []
+            names += page
+            if not page or 'rel="next"' not in resp.headers.get("Link", ""):
+                return names, True
+        return names, False
 
     def digest(self, image: str, tag: str) -> dict[str, Any]:
         registry, repo = parse_image(image)

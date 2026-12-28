@@ -1,4 +1,5 @@
+# Debian 13 can run sshd through ssh.socket: then ssh.service is inactive, a reload fails, and nothing
+# needs reloading (each connection starts an sshd that reads the new config). try-reload-or-restart
+# reloads a running ssh.service and does nothing otherwise.
 - name: Reload ssh
-  ansible.builtin.service:
-    name: ssh
-    state: reloaded
+  ansible.builtin.command: systemctl try-reload-or-restart ssh.service

@@ -8,7 +8,7 @@ Run on a Proxmox node shell as `root`. Replace `105` with the VMID of the `manag
 
 ```bash
 MGMT_VMID=105
-BRIDGE=vmbr1
+BRIDGES="vmbr1"   # every bridge in ALLOWED_BRIDGES (config/runner.env), space separated
 GUEST_VMID=101
 TEMPLATE_VMID=9000   # cloud-init template, see cloud-init.md
 
@@ -37,7 +37,7 @@ pveum acl modify / --users infra-brain@pve --roles PVEAuditor
 pveum acl modify /pool/ai-managed --users infra-brain@pve --roles InfraBrainExec
 pveum acl modify /storage/local-lvm --users infra-brain@pve --roles PVEDatastoreUser
 pveum acl modify /storage/local --users infra-brain@pve --roles PVEDatastoreUser
-pveum acl modify /sdn/zones/localnetwork/$BRIDGE --users infra-brain@pve --roles PVESDNUser
+for b in $BRIDGES; do pveum acl modify /sdn/zones/localnetwork/$b --users infra-brain@pve --roles PVESDNUser; done
 
 # 5. Read token -> tools-server (PVEAuditor plus narrowly scoped VM guest inspection)
 pveum user token add infra-brain@pve read --privsep 1
@@ -55,7 +55,8 @@ pveum user token add infra-brain@pve exec --privsep 1
 pveum acl modify /pool/ai-managed --tokens 'infra-brain@pve!exec' --roles InfraBrainExec
 pveum acl modify /storage/local-lvm --tokens 'infra-brain@pve!exec' --roles PVEDatastoreUser
 pveum acl modify /storage/local --tokens 'infra-brain@pve!exec' --roles PVEDatastoreUser
-pveum acl modify /sdn/zones/localnetwork/$BRIDGE --tokens 'infra-brain@pve!exec' --roles PVESDNUser
+# A bridge in ALLOWED_BRIDGES without SDN.Use here (user AND token) fails create_vm at the config step.
+for b in $BRIDGES; do pveum acl modify /sdn/zones/localnetwork/$b --tokens 'infra-brain@pve!exec' --roles PVESDNUser; done
 pveum acl modify /vms/$TEMPLATE_VMID --users infra-brain@pve --roles InfraBrainClone
 pveum acl modify /vms/$TEMPLATE_VMID --tokens 'infra-brain@pve!exec' --roles InfraBrainClone
 

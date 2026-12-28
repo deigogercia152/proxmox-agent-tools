@@ -2,7 +2,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 
-from .actions import ActionService, GuestNotInPool, PolicyViolation
+from .actions import ActionService, GuestNotInPool, PolicyViolation, StepFailed
 from .schemas import CreateLxc, CreateVm, GuestOptions, PowerAction
 
 log = logging.getLogger("runner.proxmox")
@@ -23,6 +23,9 @@ def build_router(service: ActionService | None) -> APIRouter:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except PolicyViolation as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except StepFailed as exc:
+            log.exception("Proxmox action failed at step %s", exc.detail["step"])
+            raise HTTPException(status_code=502, detail=exc.detail) from exc
         except Exception as exc:  # proxmoxer/requests errors must not leak internals
             log.exception("Proxmox action failed")
             raise HTTPException(status_code=502, detail="Proxmox API call failed") from exc

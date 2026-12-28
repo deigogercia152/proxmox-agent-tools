@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# ib-claude: start, stop and inspect the Claude Code container (docs/claude-code.md, option A) with one word.
+# Run it on the management VM from anywhere:
+#
+#   scripts/ib-claude up        build if needed, log in the first time, start it and print the Remote Control URL
+#   scripts/ib-claude url       print the Remote Control URL again
+#   scripts/ib-claude attach    the live session (detach with Ctrl-P Ctrl-Q, never Ctrl-C)
+#   scripts/ib-claude login     log in again (e.g. after the login expired)
+#   scripts/ib-claude update    rebuild with the latest Claude Code (or CLAUDE_CODE_VERSION=x.y.z) and restart
+#   scripts/ib-claude down      stop claude and mcp-actions only; Open WebUI and the rest keep running
+#   scripts/ib-claude status    state of claude and mcp-actions
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+compose() { docker compose --profile claude "$@"; }
+
+need_env() {
+    local file="config/$1.env" key="$2"
+    if ! grep -Eq "^${key}=.+" "$file" 2>/dev/null; then
+        echo "ib-claude: $file has no $key. Write it from $file.example (see docs/claude-code.md)." >&2
+        exit 1
+    fi
+}
+
+logged_in() { compose run --rm --no-deps -T claude test -s /home/node/.claude/.credentials.json; }
+
+login() {
+    echo "Inside Claude Code: /login (open the URL, paste the code), accept the workspace trust, check /mcp, then /exit."
+    compose run --rm -it claude claude
+}
+
+url() {
+    # Remote Control prints its session URL once at start; the TTY output carries colour codes.
+    local found
+    found="$(docker logs claude 2>&1 | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' | grep -Eo 'https://claude\.ai/[^[:space:]]+' | tail -1 || true)"
+    if [ -n "$found" ]; then
+        echo "Remote Control: $found"
+    else
+        echo "No URL in the logs yet: run 'scripts/ib-claude attach' to see the session (detach with Ctrl-P Ctrl-Q)."
+    fi
+}
+
+case "${1:-}" in
+    up)
+        need_env claude TOOLS_API_KEY
+        need_env claude MCP_ACTIONS_API_KEY
+        need_env mcp-actions MCP_ACTIONS_API_KEY
+        need_env mcp-actions RUNNER_API_KEY
+        if [ ! -d claude-data ]; then
+            mkdir claude-data
+            [ "$(id -u):$(id -g)" = "1000:1000" ] || sudo chown 1000:1000 claude-data  # the image's node user
+        fi
+        compose build claude
+        logged_in || login
+        compose up -d claude
+        sleep 5
+        url
+        ;;
+    url) url ;;
+    attach)
+        echo "Detach with Ctrl-P Ctrl-Q (Ctrl-C stops Claude Code)."
+        docker attach claude
+        ;;
+    login)
+        compose stop claude
+        login
+        compose up -d claude
+        ;;
+    update)
+        compose build --pull --no-cache ${CLAUDE_CODE_VERSION:+--build-arg CLAUDE_CODE_VERSION="$CLAUDE_CODE_VERSION"} claude
+        compose up -d claude
+        sleep 5
+        url
+        ;;
+    down) compose rm --stop --force claude mcp-actions ;;
+    status) compose ps claude mcp-actions ;;
+    *)
+        sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+        exit 2
+        ;;
+esac

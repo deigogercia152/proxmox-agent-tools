@@ -14,8 +14,18 @@ echo "VAULT_UID=$(stat -c %u vault)" >> .env
 echo "VAULT_GID=$(stat -c %g vault)" >> .env
 mkdir -p runner-data && chown "$(stat -c %u:%g vault)" runner-data iac
 # secrets/ and iac/inventory.yml: see docs/bootstrap.md (keys must be readable by VAULT_UID)
-docker compose up -d --build
+docker compose --profile webui up -d --build
 ```
+
+Each front end is a compose profile; tools-server and the runner start with any of them:
+
+| Command | Starts |
+|---|---|
+| `docker compose --profile webui up -d` | Open WebUI, LiteLLM and tool-sync |
+| `docker compose --profile claude up -d` | The Claude Code container and mcp-actions ([claude-code.md](claude-code.md); the first time use `scripts/ib-claude up` to log in) |
+| `docker compose --profile webui --profile claude up -d` | Everything |
+
+Add `--build` after a `git pull`. A plain `docker compose up -d` starts only tools-server and the runner.
 
 Three different keys: `TOOLS_API_KEY` (Open WebUI → tools-server), `RUNNER_READ_KEY` (tools-server → runner, diagnostics only) and `RUNNER_API_KEY` (native tool → runner: writes and plans).
 
@@ -62,6 +72,83 @@ WantedBy=timers.target
 
 Credentials go in `~vault/.netrc` (`machine cloud.example.com login <user> password <app-password>`) and `-n` makes nextcloudcmd read them. Both folders need write access in the Nextcloud share: `buenas-practicas/` changes are approved one by one on their diff, and Nextcloud versions are the undo.
 
+### Sync status and sync on demand (optional)
+
+With this, every runner write asks for a sync at once (no 2-minute wait, so a note the user is moving in Obsidian is not resurrected by an old copy), and `vault_sync_status` shows the last run and the conflict copies. Replace the service above with [`scripts/vault-sync.sh`](../scripts/vault-sync.sh), which runs the same `nextcloudcmd` calls and writes `status.json`, and add a path unit:
+
+```ini
+# /etc/default/vault-sync
+NC_URL=https://cloud.example.com
+
+# /etc/systemd/system/vault-sync.service
+[Service]
+Type=oneshot
+User=vault
+EnvironmentFile=/etc/default/vault-sync
+ExecStart=/opt/infra-brain/scripts/vault-sync.sh
+
+# /etc/systemd/system/vault-sync.path   (runs the service when the runner touches the request file)
+[Path]
+PathModified=/var/lib/infra-brain/vault-sync/request
+[Install]
+WantedBy=paths.target
+```
+
+```bash
+sudo install -d -o vault -g vault /var/lib/infra-brain/vault-sync
+sudo systemctl daemon-reload && sudo systemctl enable --now vault-sync.path
+```
+
+Mount the directory into the runner with a compose override and point it at the files:
+
+```yaml
+# docker-compose.override.yml
+services:
+  runner:
+    volumes:
+      - /var/lib/infra-brain/vault-sync:/data/vault-sync:rw
+```
+
+```bash
+# config/runner.env
+VAULT_SYNC_TRIGGER=/data/vault-sync/request
+VAULT_SYNC_STATUS=/data/vault-sync/status.json
+```
+
+Without these two variables nothing changes: the timer syncs every 2 minutes and `vault_sync_status` lists only the conflict copies the runner sees in the vault.
+
+## Dev session at boot (optional)
+
+The Claude Code session that develops this repo runs in tmux on the management VM. This unit starts it at boot, so a power cut does not leave it dead. It continues the last conversation in this directory, or starts a fresh one when there is none; `/clear` stays your call.
+
+```ini
+# /etc/systemd/system/claude-dev-tmux.service
+[Unit]
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=forking
+User=root
+Environment=HOME=/root
+WorkingDirectory=/opt/infra-brain
+ExecStart=/usr/bin/tmux new-session -d -s sesion-claude -c /opt/infra-brain "/root/.local/bin/claude --continue || /root/.local/bin/claude; exec bash -l"
+ExecStop=/usr/bin/tmux kill-session -t sesion-claude
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload && sudo systemctl enable claude-dev-tmux.service
+tmux attach -t sesion-claude
+```
+
+
+## Vault history and sync
+
+The runner keeps a git repository in the vault root (`/opt/infra-brain/vault/.git`, mounted as `/data/vault`). vault-sync only syncs the top folders, so the repository never reaches Nextcloud; hidden files (`.obsidian`, sync databases, temp files) are excluded in `.git/info/exclude`. Each runner write (a note, a batch, a plan's documentation note) is one commit whose author is the chat (`chat claude-code`) or the plan (`plan <id>`); what arrived from Nextcloud in between gets its own `sync:` commit first. Inspect it on the VM with `git -C /opt/infra-brain/vault log --stat`; undo one write with `git -C /opt/infra-brain/vault revert <commit>` and let vault-sync upload it. `VAULT_GIT=false` turns it off. The runner container needs `git` (already in its image for the IaC repo) and write access to the vault root.
+
 ## How the vault is treated
 
 | Rule | Why |
@@ -80,4 +167,4 @@ Credentials go in `~vault/.netrc` (`machine cloud.example.com login <user> passw
 - [ ] `secrets/` is mode 700 and only the runner mounts it; `ALLOW_PCT_REMOTE=false` until CVE-2026-16658 is fixed in the installed collection.
 - [ ] No Open WebUI code execution backend (Jupyter) is attached to the `tools` or `runner` networks.
 - [ ] Nothing in compose mounts `/var/run/docker.sock` or `/opt/infra-brain`; Open WebUI mounts neither `iac/` nor `secrets/`.
-- [ ] Tool code changes only through git + `docker compose up -d --build` run by you.
+- [ ] Tool code changes only through git + `docker compose --profile webui up -d --build` (or your profiles) run by you.

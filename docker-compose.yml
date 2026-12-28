@@ -1,5 +1,11 @@
 name: infra-brain
 
+# Pick what to start (tools-server and runner always start, both front ends use them):
+#   docker compose --profile webui up -d                   Open WebUI + LiteLLM + tool-sync
+#   docker compose --profile claude up -d                  Claude Code container + mcp-actions
+#   docker compose --profile webui --profile claude up -d  everything
+# The first start of Claude Code needs a login: scripts/ib-claude up (docs/claude-code.md).
+
 # Shared hardening for the services that talk to Proxmox, the targets and the vault.
 x-hardened: &hardened
   restart: unless-stopped
@@ -14,6 +20,7 @@ services:
     # Pin a release tag you have tested instead of :main.
     image: ghcr.io/open-webui/open-webui:${OPEN_WEBUI_TAG:-main}
     container_name: open-webui
+    profiles: [webui]
     restart: unless-stopped
     ports:
       - "3000:8080"
@@ -29,6 +36,7 @@ services:
   litellm:
     image: ghcr.io/berriai/litellm:${LITELLM_TAG:-v1.102.1}
     container_name: litellm
+    profiles: [webui]
     restart: unless-stopped
     # Not read_only: LiteLLM writes runtime files inside the image.
     cap_drop: [ALL]
@@ -81,6 +89,7 @@ services:
     <<: *hardened
     image: python:3.12.8-alpine
     container_name: tool-sync
+    profiles: [webui]
     restart: "no"
     command: ["python", "/app/sync.py"]
     # The Open WebUI admin key lives only here: not in the runner, not in Open WebUI's tools.
@@ -95,7 +104,7 @@ services:
     networks: [tools]
 
   # --- Claude Code (proof of concept, see docs/claude-code.md) -----------------------------
-  # Off unless a profile is enabled: `--profile mcp` (Claude Code on the VM) or `--profile claude`.
+  # `--profile claude` (the container) or `--profile mcp` (Claude Code installed on the VM).
 
   mcp-actions:
     # MCP twin of the native Open WebUI tool: preview (dry run) + token-bound execute, approved in

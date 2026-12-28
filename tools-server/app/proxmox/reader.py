@@ -8,6 +8,7 @@ from typing import Any, Protocol
 from proxmoxer import ProxmoxAPI
 
 from ..core.config import Settings
+from ..core.redact import redact
 
 
 class GuestNotFound(Exception):
@@ -27,6 +28,7 @@ class ProxmoxReader(Protocol):
     def list_guests(self) -> list[dict[str, Any]]: ...
     def get_guest(self, vmid: int) -> dict[str, Any]: ...
     def get_task_status(self, upid: str) -> dict[str, Any]: ...
+    def get_task_log(self, upid: str, limit: int) -> dict[str, Any]: ...
     def read_guest_internals(self, vmid: int, command: str) -> dict[str, Any]: ...
 
 
@@ -34,6 +36,8 @@ _GUEST_FIELDS = ("vmid", "name", "type", "node", "status", "pool", "maxcpu", "ma
 _NODE_FIELDS = ("node", "status", "cpu", "maxcpu", "mem", "maxmem", "uptime")
 _NET_FIELDS = ("iface", "type", "active", "cidr", "gateway", "bridge_ports", "bridge_vlan_aware", "comments")
 _STORAGE_FIELDS = ("storage", "type", "content", "active", "shared", "used", "total")
+# UPID:<node>:<pid>:<pstart>:<starttime>:<type>:<id>:<user>:
+_UPID = re.compile(r"UPID:([A-Za-z0-9][A-Za-z0-9.-]{0,62}):[0-9A-F]{8}:[0-9A-F]{8}:[0-9A-F]{8}:[a-z0-9]{1,32}:[A-Za-z0-9._-]{0,64}:[A-Za-z0-9@!._-]{1,128}:")
 _COMMAND_TIMEOUT_SECONDS = 30
 _COMMAND_POLL_INTERVAL_SECONDS = 0.25
 _MAX_COMMAND_LENGTH = 512
@@ -157,11 +161,43 @@ class ProxmoxApiReader:
             raise GuestNotFound(f"Guest {vmid} not found")
         kind, node = guest["type"], guest["node"]  # kind is "qemu" or "lxc"
         endpoint = getattr(self._api.nodes(node), kind)(vmid)
+        current = endpoint.status.current.get()
         return {
             **guest,
-            "current": endpoint.status.current.get(),
+            "current": current,
             "config": endpoint.config.get(),
+            "interfaces": self._interfaces(endpoint, kind) if current.get("status") == "running" else [],
         }
+
+    @staticmethod
+    def _interfaces(endpoint: Any, kind: str) -> list[dict[str, Any]] | dict[str, str]:
+        """Interface names, MACs and addresses: /lxc/{id}/interfaces, or the guest agent of a VM."""
+        try:
+            if kind == "lxc":
+                rows = endpoint.interfaces.get()
+                return [
+                    {"name": r.get("name"), "hwaddr": r.get("hwaddr"), "addresses": [a for a in (r.get("inet"), r.get("inet6")) if a]}
+                    for r in rows
+                ]
+            rows = endpoint.agent("network-get-interfaces").get().get("result", [])
+            return [
+                {
+                    "name": r.get("name"),
+                    "hwaddr": r.get("hardware-address"),
+                    "addresses": [f"{a.get('ip-address')}/{a.get('prefix')}" for a in r.get("ip-addresses", [])],
+                }
+                for r in rows
+            ]
+        except Exception as exc:  # no agent, old Proxmox: the rest of get_guest still answers
+            return {"error": f"Interfaces not available ({type(exc).__name__})"}
+
+    def get_task_log(self, upid: str, limit: int = 500) -> dict[str, Any]:
+        match = _UPID.fullmatch(upid.strip())
+        if not match:
+            raise ValueError("Invalid UPID")
+        rows = self._api.nodes(match.group(1)).tasks(upid.strip()).log.get(limit=limit)
+        lines = [str(r.get("t", "")) for r in rows]
+        return {"upid": upid.strip(), "lines": [redact(line) for line in lines], "truncated": len(lines) >= limit}
 
     def get_task_status(self, upid: str) -> dict[str, Any]:
         # UPID format: UPID:<node>:<pid>:<pstart>:<starttime>:<type>:<id>:<user>:

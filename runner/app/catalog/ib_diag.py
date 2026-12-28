@@ -27,6 +27,7 @@ import re
 import shlex
 import subprocess
 import sys
+import urllib.parse
 from dataclasses import dataclass
 from typing import Callable
 
@@ -112,6 +113,30 @@ def check_read_path(path: str) -> str:
 
 READ_PATH = check_read_path
 
+# file_owner / list_dir show owners and modes, never content, so they reach a few more trees.
+META_ROOTS = READ_ROOTS + ("/dev/", "/var/lib/", "/mnt/", "/media/", "/run/", "/config/", "/data/")
+_META_DENY = re.compile(r"(^|/)(\.ssh|\.gnupg|priv)(/|$)")
+
+
+def check_meta_path(path: str) -> str:
+    """Raise CatalogError unless the owner and mode of `path` may be shown."""
+    if not _FILE_PATH.fullmatch(path) or ".." in path.split("/") or "//" in path:
+        raise CatalogError(f"Invalid path: {path!r}")
+    if path.rstrip("/") + "/" not in META_ROOTS and not path.startswith(META_ROOTS):
+        raise CatalogError(f"Only paths under: {', '.join(META_ROOTS)}")
+    if _META_DENY.search(path) or path.startswith(("/root", "/etc/pve/priv")):
+        raise CatalogError(f"Refused: {path!r}")
+    return path
+
+
+META_PATH = check_meta_path
+USER = _pattern(r"[a-z_][a-z0-9_-]{0,31}", "user name")
+SCHEME = _pattern(r"https?", "scheme (http or https)")
+# docker logs --since/--until: an RFC3339 time or a relative age like 30m.
+LOG_TIME = _pattern(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})?|\d{1,6}[smhd]", "time (RFC3339 or 30m)")
+QBIT_CATEGORY = _pattern(r"[A-Za-z0-9 _.-]{1,64}", "qBittorrent category")
+GREP = _pattern(r"[^\x00-\x1f\x7f]{1,100}", "grep (a fixed string of 1-100 printable characters)")
+
 
 # --- operations -----------------------------------------------------------------
 
@@ -127,7 +152,13 @@ class Op:
 
 OPS: dict[str, Op] = {
     "logs": Op("Last lines of a systemd unit journal.", {"unit": UNIT, "lines": LINES}, {"lines": "200"}),
-    "docker_logs": Op("Last lines of a Docker container log.", {"container": CONTAINER, "lines": LINES}, {"lines": "200"}),
+    "docker_logs": Op(
+        "Last lines of a Docker container log, optionally between since and until; with grep (a fixed string) "
+        "the whole window is searched and the last `lines` matching lines of stdout and stderr are kept.",
+        {"container": CONTAINER, "lines": LINES, "since": LOG_TIME, "until": LOG_TIME, "grep": GREP},
+        {"lines": "200"},
+        frozenset({"since", "until", "grep"}),
+    ),
     "service_status": Op("systemctl status of a unit.", {"unit": UNIT}, {}),
     "docker_ps": Op("All Docker containers with image, state and ports.", {}, {}),
     "docker_inspect": Op("docker inspect of a container, without its environment.", {"container": CONTAINER}, {}),
@@ -137,11 +168,29 @@ OPS: dict[str, Op] = {
     "smart": Op("SMART health of a disk (Proxmox host).", {"device": DEVICE}, {}),
     "listening_ports": Op("TCP/UDP listening sockets and their processes.", {}, {}),
     "http_check": Op(
-        "HTTP status and headers of a service on the target (loopback, or one of its own addresses).",
-        {"port": PORT, "path": URL_PATH, "host": IPV4},
+        "HTTP status and headers of a service on the target (loopback, or one of its own addresses); "
+        "with scheme=https and sni the request carries that name (SNI and Host), as a browser would.",
+        {"port": PORT, "path": URL_PATH, "host": IPV4, "scheme": SCHEME, "sni": HOSTNAME, "host_header": HOSTNAME},
         {"path": "/"},
+        frozenset({"host", "scheme", "sni", "host_header"}),
+    ),
+    "tls_check": Op(
+        "TLS certificate a service on the target presents for a name: subject, issuer, validity, SAN, verification.",
+        {"sni": HOSTNAME, "port": PORT, "host": IPV4},
+        {"port": "443"},
         frozenset({"host"}),
     ),
+    "qbit_torrents": Op(
+        "Torrents of the qBittorrent on the target (one local GET to its WebUI API, no credentials: it trusts "
+        "local subnets): name, hash, category, state, progress, save_path, added_on. Optional category and a "
+        "case-insensitive name filter.",
+        {"port": PORT, "filter_category": QBIT_CATEGORY, "name_contains": GREP},
+        {"port": "8080"},
+        frozenset({"filter_category", "name_contains"}),
+    ),
+    "file_owner": Op("Owner uid:gid, mode and type of a path (no content).", {"path": META_PATH}, {}),
+    "list_dir": Op("Directory listing with numeric owners and modes (ls -lan, no content).", {"path": META_PATH}, {}),
+    "user_id": Op("uid, gid and groups of a user (id).", {"user": USER}, {}),
     "read_file": Op("A text file under the allowed trees (credentials are refused).", {"path": READ_PATH}, {}),
     "services": Op("Running systemd services.", {}, {}),
     "compose_projects": Op("Docker Compose projects and their config files.", {}, {}),
@@ -205,13 +254,18 @@ def decode(command: str) -> tuple[int | None, str, dict[str, str]]:
 
 # --- execution (target side) -------------------------------------------------------
 
-Exec = Callable[[list[str]], tuple[int, str, str]]
+Exec = Callable[..., tuple[int, str, str]]  # (argv, data: bytes | None = None)
 
 
-def _exec(argv: list[str]) -> tuple[int, str, str]:
+def _exec(argv: list[str], data: bytes | None = None) -> tuple[int, str, str]:
     try:
         proc = subprocess.run(
-            argv, stdin=subprocess.DEVNULL, capture_output=True, env=_ENV, timeout=TIMEOUT_SECONDS, check=False
+            argv,
+            input=data if data is not None else b"",
+            capture_output=True,
+            env=_ENV,
+            timeout=TIMEOUT_SECONDS,
+            check=False,
         )
     except FileNotFoundError:
         return 127, "", f"{argv[0]} is not installed on this target"
@@ -240,7 +294,15 @@ def run(ctid: int | None, op: str, a: dict[str, str], exec_fn: Exec = _exec) -> 
     if op == "logs":
         return sh("journalctl", "--no-pager", "-o", "short-iso", "-u", a["unit"], "-n", a["lines"])
     if op == "docker_logs":
-        return sh("docker", "logs", "--timestamps", "--tail", a["lines"], a["container"])
+        window = [w for k in ("since", "until") if k in a for w in (f"--{k}", a[k])]
+        if "grep" not in a:
+            return sh("docker", "logs", "--timestamps", *window, "--tail", a["lines"], a["container"])
+        # shortcut: grep sees at most MAX_OUTPUT of the window; narrow it with since/until on very long logs.
+        code, out, err = sh("docker", "logs", "--timestamps", *window, "--tail", "all", a["container"])
+        if code != 0:
+            return code, "", err
+        hits = sorted(line for line in (out + "\n" + err).splitlines() if a["grep"] in line)  # timestamps sort
+        return 0, "\n".join(hits[-int(a["lines"]):]) + ("\n" if hits else ""), ""
     if op == "service_status":
         return sh("systemctl", "status", "--no-pager", "--full", "--lines=30", a["unit"])
     if op == "docker_ps":
@@ -263,17 +325,75 @@ def run(ctid: int | None, op: str, a: dict[str, str], exec_fn: Exec = _exec) -> 
         return sh("smartctl", "-H", "-A", "-i", a["device"])
     if op == "listening_ports":
         return sh("ss", "-tulpnH")
+    def own_address(host: str) -> str | None:
+        """None when `host` is loopback or an address of this target, else the refusal."""
+        if host == "127.0.0.1":
+            return None
+        # Only the target's own addresses: this is not a way to probe other machines.
+        code, out, err = sh("ip", "-o", "-4", "addr", "show")
+        if code != 0:
+            return err or "Cannot read the target's addresses"
+        if host not in re.findall(r"\binet ([0-9.]+)[/ ]", out):
+            return f"{host} is not an address of this target"
+        return None
+
     if op == "http_check":
         host = a.get("host", "127.0.0.1")
-        if host != "127.0.0.1":
-            # Only the target's own addresses: this is not a way to probe other machines.
-            code, out, err = sh("ip", "-o", "-4", "addr", "show")
-            if code != 0:
-                return code, "", err
-            if host not in re.findall(r"\binet ([0-9.]+)[/ ]", out):
-                return 1, "", f"{host} is not an address of this target"
-        url = f"http://{host}:{a['port']}{a['path']}"
-        return sh("curl", "-sS", "-o", "/dev/null", "-D", "-", "--max-time", "5", "--max-redirs", "0", url)
+        refused = own_address(host)
+        if refused:
+            return 1, "", refused
+        scheme, name = a.get("scheme", "http"), a.get("sni")
+        argv = ["curl", "-sS", "-o", "/dev/null", "-D", "-", "--max-time", "5", "--max-redirs", "0"]
+        if name:
+            # The name resolves to the checked address only: SNI and Host are that name, the socket stays local.
+            argv += ["--resolve", f"{name}:{a['port']}:{host}"]
+            url = f"{scheme}://{name}:{a['port']}{a['path']}"
+        else:
+            url = f"{scheme}://{host}:{a['port']}{a['path']}"
+        if a.get("host_header"):
+            argv += ["-H", f"Host: {a['host_header']}"]
+        return sh(*argv, url)
+    if op == "qbit_torrents":
+        url = f"http://127.0.0.1:{a['port']}/api/v2/torrents/info"
+        if "filter_category" in a:
+            url += "?category=" + urllib.parse.quote(a["filter_category"])
+        code, out, err = sh("curl", "-sS", "--max-time", "10", "--max-redirs", "0", url)  # a plain GET, nothing else
+        try:
+            items = json.loads(out) if code == 0 else None
+        except ValueError:
+            items = None
+        if not isinstance(items, list):
+            return code or 1, "", (err.strip() or out.strip() or "No answer")[:500]
+        keep = ("name", "hash", "category", "state", "progress", "save_path", "added_on")
+        needle = a.get("name_contains", "").lower()
+        torrents = [{k: t.get(k) for k in keep} for t in items if isinstance(t, dict) and needle in str(t.get("name", "")).lower()]
+        return 0, json.dumps({"count": len(torrents), "torrents": torrents}, ensure_ascii=False, indent=1), ""
+    if op == "tls_check":
+        host = a.get("host", "127.0.0.1")
+        refused = own_address(host)
+        if refused:
+            return 1, "", refused
+        code, out, err = sh(
+            "openssl", "s_client", "-connect", f"{host}:{a['port']}", "-servername", a["sni"],
+            "-verify_hostname", a["sni"], "-showcerts",
+        )  # fmt: skip
+        pem = re.search(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", out, re.DOTALL)
+        if not pem:
+            return code or 1, "", (err.strip() or "No certificate received")[-2000:]
+        verify = re.findall(r"Verify return code: .*", out)
+        c2, cert, e2 = exec_fn(
+            prefix + ["openssl", "x509", "-noout", "-subject", "-issuer", "-startdate", "-enddate", "-ext", "subjectAltName"],
+            pem.group(0).encode(),
+        )
+        if c2 != 0:
+            return c2, "", e2
+        return 0, cert + "".join(f"{line}\n" for line in verify[-1:]), ""
+    if op == "file_owner":
+        return sh("stat", "-c", "%u:%g %a %F %n", "--", a["path"])
+    if op == "list_dir":
+        return sh("ls", "-lan", "--time-style=long-iso", "--", a["path"])
+    if op == "user_id":
+        return sh("id", "--", a["user"])
     if op == "services":
         return sh("systemctl", "list-units", "--type=service", "--state=running", "--no-pager", "--no-legend", "--plain")
     if op == "compose_projects":

@@ -5,6 +5,9 @@ Paths are relative to the vault root and must start with an allowed top folder
 
 Temp files start with '.' so nextcloudcmd and the read server ignore them, and
 the final file appears in one rename: a sync run never uploads a half-written note.
+
+Every write is committed to the vault history (see history.py) with its author (a chat
+or a plan), and then touches the sync trigger so vault-sync uploads it right away.
 """
 
 import difflib
@@ -13,10 +16,13 @@ import json
 import os
 import re
 import uuid
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import Protocol
 
 MAX_NOTE_CHARS = 200_000
 MAX_DIFF_LINES = 400
+MAX_BATCH = 100
 NOTE_SUFFIXES = (".md", ".canvas")
 DEFAULT_FOLDERS = ("documentacion", "buenas-practicas")
 _CONFLICT_COPY = re.compile(r"\(conflicted copy", re.IGNORECASE)
@@ -59,10 +65,50 @@ def validate_canvas(content: str) -> None:
         raise NoteError("Invalid .canvas: expected a JSON object with 'nodes' and 'edges' lists.")
 
 
+class History(Protocol):
+    def before_write(self) -> None: ...
+    def record(self, paths: list[str], message: str, author: str) -> str | None: ...
+
+
+@dataclass(frozen=True)
+class NoteChange:
+    """One note of a batch: a create when expected_sha256 is None, else an update of that exact version."""
+
+    note: str
+    content: str
+    expected_sha256: str | None = None
+
+
 class NoteWriter:
-    def __init__(self, vault_dir: Path, folders: tuple[str, ...] = DEFAULT_FOLDERS):
+    def __init__(
+        self,
+        vault_dir: Path,
+        folders: tuple[str, ...] = DEFAULT_FOLDERS,
+        history: History | None = None,
+        sync_trigger: Path | None = None,
+    ):
         self._root = vault_dir.resolve()
         self._folders = folders
+        self._history = history
+        self._sync_trigger = sync_trigger
+
+    def _before(self) -> None:
+        if self._history is not None:
+            self._history.before_write()
+
+    def _after(self, notes: list[str], message: str, author: str) -> dict:
+        """Commit the written notes and ask vault-sync to run. Neither can fail the write."""
+        extra: dict = {}
+        if self._history is not None:
+            extra["commit"] = self._history.record(notes, message, author)
+        if self._sync_trigger is not None:
+            try:
+                self._sync_trigger.parent.mkdir(parents=True, exist_ok=True)
+                self._sync_trigger.write_text(message[:200] + "\n", encoding="utf-8")
+                extra["sync_requested"] = True
+            except OSError:
+                extra["sync_requested"] = False
+        return extra
 
     def folder_of(self, note: str) -> str:
         """Top folder of a valid note path, e.g. 'buenas-practicas'."""
@@ -119,9 +165,10 @@ class NoteWriter:
             os.fsync(fh.fileno())
         return temp
 
-    def create(self, note: str, content: str) -> dict:
+    def create(self, note: str, content: str, author: str = "runner") -> dict:
         path = self._target(note)
         data = self._check_content(path, content)
+        self._before()
         path.parent.mkdir(parents=True, exist_ok=True)
         temp = self._write_temp(path, data)
         try:
@@ -130,9 +177,9 @@ class NoteWriter:
             raise NoteExists(f"Note already exists: {note}. Read it and update it instead.") from exc
         finally:
             temp.unlink(missing_ok=True)
-        return {"file": note, "sha256": _sha256(data), "created": True}
+        return {"file": note, "sha256": _sha256(data), "created": True, **self._after([note], f"docs: create {note}", author)}
 
-    def update(self, note: str, content: str, expected_sha256: str) -> dict:
+    def update(self, note: str, content: str, expected_sha256: str, author: str = "runner") -> dict:
         path = self._target(note)
         data = self._check_content(path, content)
         if not path.is_file():
@@ -140,12 +187,76 @@ class NoteWriter:
         current = _sha256(path.read_bytes())
         if current != expected_sha256.strip().lower():
             raise StaleNote(current)
+        self._before()
         temp = self._write_temp(path, data)
         try:
             os.replace(temp, path)
         finally:
             temp.unlink(missing_ok=True)
-        return {"file": note, "sha256": _sha256(data), "updated": True}
+        return {"file": note, "sha256": _sha256(data), "updated": True, **self._after([note], f"docs: update {note}", author)}
+
+    def apply_batch(self, changes: list[NoteChange], author: str = "runner", message: str = "") -> dict:
+        """Write every change or none: all are validated first, and a failure half-way restores the notes
+        already written (created ones removed, updated ones back to their previous bytes)."""
+        if not changes:
+            raise NoteError("The batch is empty.")
+        if len(changes) > MAX_BATCH:
+            raise NoteError(f"Too many notes in one batch (max {MAX_BATCH}).")
+        notes = [c.note.strip() for c in changes]
+        if len(set(notes)) != len(notes):
+            raise NoteError("The batch names the same note twice.")
+        planned = []
+        for change in changes:
+            path = self._target(change.note)
+            data = self._check_content(path, change.content)
+            if change.expected_sha256 is None:
+                if path.exists():
+                    raise NoteExists(f"Note already exists: {change.note}. Read it and update it instead.")
+                planned.append((change, path, data, None))
+                continue
+            if not path.is_file():
+                raise NoteMissing(f"Note not found: {change.note}")
+            old = path.read_bytes()
+            if _sha256(old) != change.expected_sha256.strip().lower():
+                raise StaleNote(_sha256(old))
+            planned.append((change, path, data, old))
+
+        self._before()
+        done: list[tuple[Path, bytes | None]] = []
+        results = []
+        try:
+            for change, path, data, old in planned:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                temp = self._write_temp(path, data)
+                try:
+                    if old is None:
+                        try:
+                            os.link(temp, path)
+                        except FileExistsError as exc:  # appeared since validation
+                            raise NoteExists(f"Note already exists: {change.note}.") from exc
+                    else:
+                        if _sha256(path.read_bytes()) != _sha256(old):  # changed since validation
+                            raise StaleNote(_sha256(path.read_bytes()))
+                        os.replace(temp, path)
+                finally:
+                    temp.unlink(missing_ok=True)
+                done.append((path, old))
+                results.append({"file": change.note, "sha256": _sha256(data), "created" if old is None else "updated": True})
+        except Exception:
+            for path, old in reversed(done):
+                if old is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    temp = self._write_temp(path, old)
+                    os.replace(temp, path)
+            raise
+        summary = message or f"docs: batch of {len(results)} notes"
+        return {"notes": results, **self._after(notes, summary, author)}
+
+    def current(self, note: str) -> bytes | None:
+        """The note's bytes, or None if it does not exist."""
+        path = self._target(note)
+        return path.read_bytes() if path.is_file() else None
 
     def preview(self, note: str, content: str) -> dict:
         """Validate a write and return the unified diff against the current note, without writing."""

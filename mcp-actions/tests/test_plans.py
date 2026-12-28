@@ -126,3 +126,14 @@ def test_rollback_posts_only_the_current_runner_hash(h):
     assert result["ok"] is True
     assert h.runner.bodies("POST", f"/plans/{pid}/rollback") == [{"hash": HASH}]
     assert "secret" not in json.dumps(result)
+
+
+def test_propose_passes_patch_and_doc_options_only_when_used(h):
+    h.runner.responses[("POST", "/plans")] = (200, CHECKED)
+    h.call("propose_plan", title="x", playbook="- hosts: media")
+    h.call("propose_plan", title="x", patch="@@ -1 +1 @@\n-a\n+b\n", revises=PID, doc_note="documentacion/a.md",
+           doc_content="- linea", doc_mode="append_section", doc_on_failure=True)  # fmt: skip
+    plain, patched = h.runner.bodies("POST", "/plans")
+    assert not {"patch", "doc_mode", "doc_on_failure"} & set(plain)
+    assert patched["patch"].startswith("@@") and patched["playbook"] == "" and patched["revises"] == PID
+    assert patched["doc_mode"] == "append_section" and patched["doc_on_failure"] is True
