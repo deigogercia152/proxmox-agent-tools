@@ -100,6 +100,8 @@ class Settings:
     # Yolo: the state the user's ib-yolo writes (mounted read-only) and the append-only log. Unset = no Yolo.
     yolo_state_file: Path | None = None
     yolo_log_file: Path = Path("/data/yolo/yolo.log")
+    # Compose projects whose containers restart_container may restart (preview + approval, no snapshot).
+    restart_projects: tuple[str, ...] = ("arr-stack", "onepacerr")
 
     @property
     def inventory_file(self) -> Path:
@@ -160,4 +162,5 @@ def load_settings() -> Settings:
         vault_sync_status=_path("VAULT_SYNC_STATUS"),
         yolo_state_file=_path("YOLO_STATE_FILE"),
         yolo_log_file=_path("YOLO_LOG_FILE") or Path("/data/yolo/yolo.log"),
+        restart_projects=_list("RESTART_CONTAINER_PROJECTS") or ("arr-stack", "onepacerr"),
     )

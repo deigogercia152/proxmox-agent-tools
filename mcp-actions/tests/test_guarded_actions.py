@@ -176,7 +176,7 @@ def test_runner_unreachable_is_reported_as_not_ok(h):
 
 def test_tools_are_split_into_previews_and_executing_actions(h):
     names = {t.name for t in h.tool_names()}
-    for action in ("create_lxc", "create_vm", "set_guest_options", "enroll_guest", "power_guest"):
+    for action in ("create_lxc", "create_vm", "set_guest_options", "enroll_guest", "power_guest", "restart_container"):
         assert {action, f"preview_{action}"} <= names
     assert {"preview_doc_note", "create_doc_note", "update_doc_note"} <= names
     assert {"get_proxmox_policy", "propose_plan", "get_plan", "apply_plan", "preview_rollback_plan", "rollback_plan"} <= names
@@ -192,3 +192,23 @@ def test_create_lxc_sends_the_extras_only_when_given(h):
     assert not {"extra_nets", "features", "devices", "timezone", "onboot", "nameservers", "mounts"} & set(plain)
     assert extended["features"] == ["nesting"] and extended["devices"] == [{"path": "/dev/net/tun"}]
     assert extended["timezone"] == "Europe/Madrid" and extended["onboot"] is True
+
+
+RESTART = ("POST", "/containers/restart")
+RESTART_PLAN = {"target": "media", "container": "onepacerr", "compose_project": "onepacerr", "action": "restart", "snapshot": None}
+
+
+def test_restart_container_previews_then_restarts_exactly_what_was_previewed(h):
+    token = previewed(h, "restart_container", {"target": "media", "container": "onepacerr"}, RESTART, RESTART_PLAN)["token"]
+    assert executed(h, RESTART) == []
+    h.runner.responses[RESTART] = (200, {"plan": RESTART_PLAN, "exit_code": 0})
+    result = h.call("restart_container", target="media", container="onepacerr", token=token)
+    assert result["ok"] is True
+    assert executed(h, RESTART) == [{"target": "media", "container": "onepacerr", "dry_run": False}]
+
+
+def test_restart_container_token_is_bound_to_its_container(h):
+    token = previewed(h, "restart_container", {"target": "media", "container": "onepacerr"}, RESTART, RESTART_PLAN)["token"]
+    result = h.call("restart_container", target="media", container="qbittorrent", token=token)
+    assert result["ok"] is False
+    assert executed(h, RESTART) == []

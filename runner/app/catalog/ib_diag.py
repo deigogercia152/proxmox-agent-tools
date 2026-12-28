@@ -27,6 +27,7 @@ import re
 import shlex
 import subprocess
 import sys
+import urllib.parse
 from dataclasses import dataclass
 from typing import Callable
 
@@ -131,6 +132,10 @@ def check_meta_path(path: str) -> str:
 META_PATH = check_meta_path
 USER = _pattern(r"[a-z_][a-z0-9_-]{0,31}", "user name")
 SCHEME = _pattern(r"https?", "scheme (http or https)")
+# docker logs --since/--until: an RFC3339 time or a relative age like 30m.
+LOG_TIME = _pattern(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})?|\d{1,6}[smhd]", "time (RFC3339 or 30m)")
+QBIT_CATEGORY = _pattern(r"[A-Za-z0-9 _.-]{1,64}", "qBittorrent category")
+GREP = _pattern(r"[^\x00-\x1f\x7f]{1,100}", "grep (a fixed string of 1-100 printable characters)")
 
 
 # --- operations -----------------------------------------------------------------
@@ -147,7 +152,13 @@ class Op:
 
 OPS: dict[str, Op] = {
     "logs": Op("Last lines of a systemd unit journal.", {"unit": UNIT, "lines": LINES}, {"lines": "200"}),
-    "docker_logs": Op("Last lines of a Docker container log.", {"container": CONTAINER, "lines": LINES}, {"lines": "200"}),
+    "docker_logs": Op(
+        "Last lines of a Docker container log, optionally between since and until; with grep (a fixed string) "
+        "the whole window is searched and the last `lines` matching lines of stdout and stderr are kept.",
+        {"container": CONTAINER, "lines": LINES, "since": LOG_TIME, "until": LOG_TIME, "grep": GREP},
+        {"lines": "200"},
+        frozenset({"since", "until", "grep"}),
+    ),
     "service_status": Op("systemctl status of a unit.", {"unit": UNIT}, {}),
     "docker_ps": Op("All Docker containers with image, state and ports.", {}, {}),
     "docker_inspect": Op("docker inspect of a container, without its environment.", {"container": CONTAINER}, {}),
@@ -168,6 +179,14 @@ OPS: dict[str, Op] = {
         {"sni": HOSTNAME, "port": PORT, "host": IPV4},
         {"port": "443"},
         frozenset({"host"}),
+    ),
+    "qbit_torrents": Op(
+        "Torrents of the qBittorrent on the target (one local GET to its WebUI API, no credentials: it trusts "
+        "local subnets): name, hash, category, state, progress, save_path, added_on. Optional category and a "
+        "case-insensitive name filter.",
+        {"port": PORT, "filter_category": QBIT_CATEGORY, "name_contains": GREP},
+        {"port": "8080"},
+        frozenset({"filter_category", "name_contains"}),
     ),
     "file_owner": Op("Owner uid:gid, mode and type of a path (no content).", {"path": META_PATH}, {}),
     "list_dir": Op("Directory listing with numeric owners and modes (ls -lan, no content).", {"path": META_PATH}, {}),
@@ -275,7 +294,15 @@ def run(ctid: int | None, op: str, a: dict[str, str], exec_fn: Exec = _exec) -> 
     if op == "logs":
         return sh("journalctl", "--no-pager", "-o", "short-iso", "-u", a["unit"], "-n", a["lines"])
     if op == "docker_logs":
-        return sh("docker", "logs", "--timestamps", "--tail", a["lines"], a["container"])
+        window = [w for k in ("since", "until") if k in a for w in (f"--{k}", a[k])]
+        if "grep" not in a:
+            return sh("docker", "logs", "--timestamps", *window, "--tail", a["lines"], a["container"])
+        # shortcut: grep sees at most MAX_OUTPUT of the window; narrow it with since/until on very long logs.
+        code, out, err = sh("docker", "logs", "--timestamps", *window, "--tail", "all", a["container"])
+        if code != 0:
+            return code, "", err
+        hits = sorted(line for line in (out + "\n" + err).splitlines() if a["grep"] in line)  # timestamps sort
+        return 0, "\n".join(hits[-int(a["lines"]):]) + ("\n" if hits else ""), ""
     if op == "service_status":
         return sh("systemctl", "status", "--no-pager", "--full", "--lines=30", a["unit"])
     if op == "docker_ps":
@@ -326,6 +353,21 @@ def run(ctid: int | None, op: str, a: dict[str, str], exec_fn: Exec = _exec) -> 
         if a.get("host_header"):
             argv += ["-H", f"Host: {a['host_header']}"]
         return sh(*argv, url)
+    if op == "qbit_torrents":
+        url = f"http://127.0.0.1:{a['port']}/api/v2/torrents/info"
+        if "filter_category" in a:
+            url += "?category=" + urllib.parse.quote(a["filter_category"])
+        code, out, err = sh("curl", "-sS", "--max-time", "10", "--max-redirs", "0", url)  # a plain GET, nothing else
+        try:
+            items = json.loads(out) if code == 0 else None
+        except ValueError:
+            items = None
+        if not isinstance(items, list):
+            return code or 1, "", (err.strip() or out.strip() or "No answer")[:500]
+        keep = ("name", "hash", "category", "state", "progress", "save_path", "added_on")
+        needle = a.get("name_contains", "").lower()
+        torrents = [{k: t.get(k) for k in keep} for t in items if isinstance(t, dict) and needle in str(t.get("name", "")).lower()]
+        return 0, json.dumps({"count": len(torrents), "torrents": torrents}, ensure_ascii=False, indent=1), ""
     if op == "tls_check":
         host = a.get("host", "127.0.0.1")
         refused = own_address(host)

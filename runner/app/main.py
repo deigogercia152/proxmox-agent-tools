@@ -11,6 +11,8 @@ from fastapi import Depends, FastAPI
 from .catalog import router as catalog_router
 from .catalog.service import CatalogService
 from .catalog.transport import SshTransport
+from .containers import router as containers_router
+from .containers.service import ContainerService
 from .core.config import Settings, load_settings
 from .core.keys import KeyUnavailable, public_key
 from .core.security import bearer_key_guard
@@ -152,6 +154,25 @@ def build_yolo(settings: Settings, writer: NoteWriter, actions: ActionService | 
     )
 
 
+def build_containers(settings: Settings, plans: PlanService | None) -> ContainerService:
+    def busy(name: str) -> bool:
+        active = plans.active() if plans is not None else []
+        return any(p.get("tier") == "host" or name in (p.get("targets") or []) for p in active)
+
+    return ContainerService(
+        inventory=lambda: load_inventory(settings),
+        executor=SshExecutor(
+            settings.ssh_dir / "ansible_ssh_key",
+            (settings.ssh_dir / "known_hosts", *enrolled_known_hosts(settings)),
+            write_user=settings.write_user,
+            timeout=120,
+        ),
+        projects=settings.restart_projects,
+        log_file=settings.data_dir / "containers" / "restarts.log",
+        busy=busy,
+    )
+
+
 def create_app(
     settings: Settings | None = None,
     grants: GrantStore | None = None,
@@ -160,6 +181,7 @@ def create_app(
     plans: PlanService | None = None,
     enroll: EnrollService | None = None,
     yolo: YoloService | None = None,
+    containers: ContainerService | None = None,
 ) -> FastAPI:
     settings = settings or load_settings()
     if actions is None and settings.pve_host:
@@ -196,6 +218,9 @@ def create_app(
     if yolo is None:
         yolo = build_yolo(settings, writer, actions)
     app.include_router(yolo_router.build_router(yolo), dependencies=write)
+    if containers is None and settings.read_key:  # production settings; tests inject their own
+        containers = build_containers(settings, plans)
+    app.include_router(containers_router.build_router(containers), dependencies=write)
     app.include_router(
         status_router.build_router(
             version=app.version,

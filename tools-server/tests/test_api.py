@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import Settings, load_settings
 from app.diagnostics.client import DiagnosticsError
+from app.diagnostics.router import MAX_LOG_CHARS
 from app.main import create_app
 from app.proxmox.reader import GuestExecUnavailable, GuestNotFound
 from app.registry.reader import RegistryError
@@ -219,6 +220,20 @@ def diagnostics(tmp_path):
         ("/tools/network", {}, "network", {}),
         ("/tools/dns_lookup", {"name": "deb.debian.org"}, "dns_lookup", {"name": "deb.debian.org"}),
         ("/tools/egress_check", {"host": "ghcr.io"}, "egress_check", {"host": "ghcr.io"}),
+        ("/tools/docker_logs", {"container": "web"}, "docker_logs", {"container": "web", "lines": 200}),
+        ("/tools/qbit_torrents", {}, "qbit_torrents", {}),
+        (
+            "/tools/qbit_torrents",
+            {"filter_category": "onepace", "name_contains": "Long Ring", "port": 8090},
+            "qbit_torrents",
+            {"filter_category": "onepace", "name_contains": "Long Ring", "port": 8090},
+        ),
+        (
+            "/tools/docker_logs",
+            {"container": "web", "since": "2026-11-28T20:56:00Z", "until": "1h", "grep": "S17"},
+            "docker_logs",
+            {"container": "web", "since": "2026-11-28T20:56:00Z", "until": "1h", "grep": "S17"},
+        ),
     ],
 )
 def test_diagnostic_tools_forward_their_operation_and_parameters_to_the_runner(diagnostics, path, params, operation, args):
@@ -282,3 +297,46 @@ def test_image_tools_return_registry_data_and_keep_the_registry_status(tmp_path)
     assert tags.status_code == 200 and tags.json()["tags"] == [{"tag": "1.35.2"}]
     missing = client.get("/tools/image_digest", params={"image": "vaultwarden/server", "tag": "9.9"}, headers=AUTH)
     assert missing.status_code == 404
+
+
+def test_read_docs_leaves_the_archive_out_and_read_note_still_opens_it(tmp_path):
+    settings = _settings(tmp_path)
+    archived = settings.vault_dir / "documentacion" / "archivo" / "2026-10-30" / "nginx.md"
+    archived.parent.mkdir(parents=True)
+    archived.write_text("nginx ran on 100", encoding="utf-8")
+    client = TestClient(create_app(settings, reader=FakeReader()))
+
+    found = client.get("/tools/read_docs", params={"topic": "nginx"}, headers=AUTH).json()["files_found"]
+    assert found == ["documentacion/nginx.md"]
+    note = client.get("/tools/read_note", params={"note": "documentacion/archivo/2026-10-30/nginx.md"}, headers=AUTH)
+    assert note.json()["content"] == "nginx ran on 100"
+
+
+def test_read_guidelines_still_returns_every_guideline(client):
+    found = client.get("/tools/read_guidelines", headers=AUTH).json()["files_found"]
+    assert found == ["buenas-practicas/lxc.md"]
+
+
+class LongOutput(FakeDiagnostics):
+    def run(self, target, operation, args):
+        self.calls.append((target, operation, args))
+        return {"target": target, "operation": operation, "exit_code": 0, "stdout": "first" + "x" * MAX_LOG_CHARS + "new"}
+
+
+@pytest.mark.parametrize(("path", "params"), [("/tools/logs", {"unit": "caddy"}), ("/tools/docker_logs", {"container": "web"})])
+def test_long_logs_keep_their_last_characters_and_say_they_were_cut(tmp_path, path, params):
+    client = TestClient(create_app(_settings(tmp_path), reader=FakeReader(), diagnostics=LongOutput()))
+
+    stdout = client.get(path, params={"target": "media", **params}, headers=AUTH).json()["stdout"]
+
+    assert stdout.endswith("new") and "first" not in stdout
+    assert stdout.startswith("[... older lines cut")
+    assert len(stdout) < MAX_LOG_CHARS + 100
+
+
+def test_a_long_file_is_not_cut(tmp_path):
+    client = TestClient(create_app(_settings(tmp_path), reader=FakeReader(), diagnostics=LongOutput()))
+
+    stdout = client.get("/tools/read_file", params={"target": "media", "path": "/etc/x"}, headers=AUTH).json()["stdout"]
+
+    assert len(stdout) == MAX_LOG_CHARS + 8

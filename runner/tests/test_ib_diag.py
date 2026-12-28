@@ -1,5 +1,7 @@
 """The dispatcher is the real boundary on every target: test it directly."""
 
+import json
+
 import pytest
 
 from app.catalog import ib_diag
@@ -296,3 +298,89 @@ def test_tls_check_without_a_certificate_reports_the_error():
     fake = FakeExec({"s_client": (1, "", "connect: Connection refused")})
     code, _, err = run(None, "tls_check", validate("tls_check", {"sni": "share.ts.net", "port": "8443"}), fake)
     assert code == 1 and "refused" in err
+
+
+def test_docker_logs_without_a_window_reads_the_last_lines_as_before():
+    fake = FakeExec()
+    run(None, "docker_logs", validate("docker_logs", {"container": "web"}), exec_fn=fake)
+    assert fake.calls == [["docker", "logs", "--timestamps", "--tail", "200", "web"]]
+
+
+def test_docker_logs_since_and_until_choose_the_window():
+    fake = FakeExec()
+    args = validate("docker_logs", {"container": "web", "since": "2026-11-28T20:56:00Z", "until": "30m"})
+    run(None, "docker_logs", args, exec_fn=fake)
+    argv = fake.calls[0]
+    assert follows(argv, "--since", "2026-11-28T20:56:00Z") and follows(argv, "--until", "30m")
+    assert argv[-1] == "web" and follows(argv, "--tail", "200")
+
+
+def test_docker_logs_grep_keeps_the_last_matching_lines_of_both_streams_in_time_order():
+    out = "2026-11-28T20:56:01Z S17E02 queued\n2026-11-28T20:56:03Z S18 done\n2026-11-28T20:56:05Z S17E03 queued\n"
+    err = "2026-11-28T20:56:02Z warn S17E02 [x]\n"
+    fake = FakeExec({"logs": (0, out, err)})
+    code, stdout, stderr = run(None, "docker_logs", validate("docker_logs", {"container": "web", "grep": "S17", "lines": "2"}), exec_fn=fake)
+    assert follows(fake.calls[0], "--tail", "all")  # grep searches the whole window, then keeps `lines` matches
+    assert (code, stderr) == (0, "")
+    assert stdout.splitlines() == ["2026-11-28T20:56:02Z warn S17E02 [x]", "2026-11-28T20:56:05Z S17E03 queued"]
+
+
+def test_docker_logs_grep_is_a_fixed_string_not_a_regex():
+    fake = FakeExec({"logs": (0, "t1 a.c\nt2 abc\n", "")})
+    _, stdout, _ = run(None, "docker_logs", validate("docker_logs", {"container": "web", "grep": "a.c"}), exec_fn=fake)
+    assert stdout.splitlines() == ["t1 a.c"]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [{"since": "yesterday"}, {"until": "--help"}, {"since": "2026-11-28 20:56"}, {"grep": ""}, {"grep": "x" * 101}, {"grep": "a\tb"}],
+)
+def test_docker_logs_refuses_bad_windows_and_filters(args):
+    with pytest.raises(CatalogError):
+        encode("docker_logs", {"container": "web", **args})
+
+
+def test_docker_logs_window_survives_the_wire_format():
+    _, op, args = decode(encode("docker_logs", {"container": "web", "since": "10m", "grep": "Download queued"}))
+    assert (op, args["since"], args["grep"]) == ("docker_logs", "10m", "Download queued")
+    assert "until" not in args  # optional: left out so older targets still accept the request
+
+
+QBIT = (
+    '[{"name": "[One Pace][Long Ring Long Land 01] 1080p", "hash": "aa", "category": "onepace", "state": "stalledDL",'
+    ' "progress": 0.5, "save_path": "/data/torrents", "added_on": 1764360000, "tracker": "http://t/announce?pk=SECRET"},'
+    ' {"name": "Water Seven 01", "hash": "bb", "category": "onepace", "state": "uploading", "progress": 1,'
+    ' "save_path": "/data/torrents", "added_on": 1764350000}]'
+)
+
+
+def test_qbit_torrents_is_one_local_get_and_keeps_only_the_listed_fields():
+    fake = FakeExec({"curl": (0, QBIT, "")})
+    code, out, _ = run(None, "qbit_torrents", validate("qbit_torrents", {}), exec_fn=fake)
+    (argv,) = fake.calls
+    assert argv[0] == "curl" and argv[-1] == "http://127.0.0.1:8080/api/v2/torrents/info"
+    assert not {"-X", "--request", "-d", "--data", "-F"} & set(argv)  # GET only
+    torrents = json.loads(out)["torrents"]
+    assert code == 0 and [t["hash"] for t in torrents] == ["aa", "bb"]
+    assert set(torrents[0]) == {"name", "hash", "category", "state", "progress", "save_path", "added_on"}
+    assert "SECRET" not in out
+
+
+def test_qbit_torrents_filters_by_category_and_name():
+    fake = FakeExec({"curl": (0, QBIT, "")})
+    args = validate("qbit_torrents", {"filter_category": "one pace", "name_contains": "long ring", "port": "8090"})
+    _, out, _ = run(None, "qbit_torrents", args, exec_fn=fake)
+    assert fake.calls[0][-1] == "http://127.0.0.1:8090/api/v2/torrents/info?category=one%20pace"
+    assert [t["hash"] for t in json.loads(out)["torrents"]] == ["aa"]
+
+
+def test_qbit_torrents_reports_a_refused_or_unexpected_answer():
+    fake = FakeExec({"curl": (0, "Forbidden", "")})
+    code, out, err = run(None, "qbit_torrents", validate("qbit_torrents", {}), exec_fn=fake)
+    assert code != 0 and out == "" and "Forbidden" in err
+
+
+@pytest.mark.parametrize("args", [{"filter_category": "a&b=c"}, {"name_contains": ""}, {"port": "0"}, {"host": "10.0.0.1"}])
+def test_qbit_torrents_refuses_bad_filters(args):
+    with pytest.raises(CatalogError):
+        encode("qbit_torrents", args)

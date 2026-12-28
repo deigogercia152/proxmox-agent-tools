@@ -875,6 +875,31 @@ def build_server(settings: Settings, runner: RunnerClient, tokens: TokenStore, s
         path, body = _power(vmid, action)
         return await actions.execute_action("power_guest", path, body, token)
 
+    # --- Containers ------------------------------------------------------------------------------------
+
+    @tool(READ)
+    async def preview_restart_container(target: str, container: str) -> str:
+        """
+        Dry run of restarting one Docker container (docker restart) of the compose projects the runner allows
+        (arr-stack, onepacerr). No VM snapshot: use this, not a plan, to restart a stack container. Returns the
+        container's compose project and a token. Nothing changes here.
+        :param target: Target name from list_targets, e.g. 'media'.
+        :param container: Container name, from docker_ps.
+        """
+        return await actions.preview_action("restart_container", "/containers/restart", {"target": target, "container": container})
+
+    @tool(WRITE)
+    async def restart_container(target: str, container: str, token: str) -> str:
+        """
+        Restart the container previewed by preview_restart_container, with the same arguments plus its token.
+        The user approves this call in the Claude Code permission prompt; the runner logs every restart.
+        :param target: Target name, as previewed.
+        :param container: Container name, as previewed.
+        :param token: Token returned by preview_restart_container for these same arguments.
+        """
+        body = {"target": target, "container": container}
+        return await actions.execute_action("restart_container", "/containers/restart", body, token)
+
     # --- Doc notes -------------------------------------------------------------------------------------
 
     @tool(READ)
