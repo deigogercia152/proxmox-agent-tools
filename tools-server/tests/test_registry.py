@@ -106,6 +106,43 @@ def test_ghcr_uses_an_anonymous_pull_token_and_sorts_versions_naturally():
     assert http.hosts() == {"ghcr.io"}
 
 
+def test_ghcr_follows_the_pagination_so_the_newest_versions_are_found():
+    pages = {
+        None: FakeResponse(200, {"tags": ["commit-a", "v1.9"]}, {"Link": '</v2/o/a/tags/list?last=v1.9>; rel="next"'}),
+        "v1.9": FakeResponse(200, {"tags": ["v3.4.1", "v3.4.2"]}),
+    }
+    calls = []
+
+    def http(method, url, params=None, headers=None):
+        if url == "https://ghcr.io/token":
+            return FakeResponse(200, {"token": "t"})
+        calls.append(params)
+        return pages[params.get("last")]
+
+    result = RegistryReader(http).tags("ghcr.io/o/a", match="v3.4")
+
+    assert [t["tag"] for t in result["tags"]] == ["v3.4.2", "v3.4.1"]
+    assert [c.get("last") for c in calls] == [None, "v1.9"]
+    assert "only the first" not in result["order"]
+
+
+def test_ghcr_pagination_stops_at_the_page_cap_and_says_so(monkeypatch):
+    monkeypatch.setattr("app.registry.reader.GHCR_MAX_PAGES", 2)
+    calls = []
+
+    def http(method, url, params=None, headers=None):
+        if url == "https://ghcr.io/token":
+            return FakeResponse(200, {"token": "t"})
+        calls.append(params)
+        return FakeResponse(200, {"tags": [f"t{len(calls)}"]}, {"Link": '<next>; rel="next"'})
+
+    result = RegistryReader(http).tags("ghcr.io/o/a")
+
+    assert len(calls) == 2
+    assert [t["tag"] for t in result["tags"]] == ["t2", "t1"]
+    assert "only the first" in result["order"]
+
+
 def test_unreachable_registry_is_a_502_registry_error():
     def broken(*args, **kwargs):
         raise OSError("network down")
