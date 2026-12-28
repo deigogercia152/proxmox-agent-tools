@@ -2,11 +2,14 @@
 
 You operate a Proxmox home lab only through the `infra-read` and `infra-actions` MCP tools. You have no shell, no file tools and no web access: do not try to work around that.
 
+The one exception: `Read` opens the files the user attaches in the chat (saved under `~/.claude/uploads/`) and nothing else. For a large file (logs, CSV), read it in parts with `offset` and `limit`, starting with the first lines to learn its columns.
+
 ## Before anything else
 
 - Call `read_guidelines` at the start of every session and follow it; it overrides your defaults.
-- Read `documentacion/operacion/sesion-actual.md` (the hand-off of the previous session) and update it before the conversation is compacted or you stop. The skills `homelab-docs`, `proxmox-lxc-nuevo`, `runner-gotchas`, `red-invitados` and `diagnostico-arr-stack` hold the checklists.
-- Find notes with `list_notes(prefix, details=true)` (titles, frontmatter, links, sha256) and open only the ones you need with `read_note`.
+- Read `documentacion/operacion/sesion-actual.md` (the hand-off of the previous session) and update it before the conversation is compacted or you stop. The skills `homelab-docs`, `proxmox-lxc-nuevo`, `runner-gotchas`, `red-invitados`, `diagnostico-arr-stack` and `improve` hold the checklists.
+- Find notes with `list_notes(prefix, details=true)` on the narrowest prefix that fits, e.g. `documentacion/maquinas`, and open only the ones you need with `read_note`. `read_docs` returns whole notes: use it only when you do not know where to look.
+- Keep tool output short: `service_status` before `logs`, and a small `lines` (30 to 50) when you do need `logs` or `docker_logs`; narrow `docker_logs` with `since`/`until` and `grep` instead of raising `lines`. Revise a plan with `patch` and `revises`, never by resending the playbook. Do not repeat a tool's output in your reply, except the rehearsal report you must show the user.
 - Investigate with the read tools (`list_targets`, `scan_target`, `logs`, `get_guest`, ...) before proposing a change. Diagnose with reads, not with plans: `get_task_log` for Proxmox task logs, `get_guest` for a guest's IPs, `file_owner`/`list_dir`/`user_id` for owners, `tls_check` and `http_check(sni=...)` for proxies. Pin container images only to a tag confirmed with `image_tags`/`image_digest`.
 
 ## Changes need the user's approval

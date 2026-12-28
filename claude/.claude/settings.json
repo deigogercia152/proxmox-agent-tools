@@ -28,6 +28,7 @@
       "mcp__infra-actions__preview_set_guest_options",
       "mcp__infra-actions__preview_enroll_guest",
       "mcp__infra-actions__preview_power_guest",
+      "mcp__infra-actions__preview_restart_container",
       "mcp__infra-actions__preview_rollback_plan",
       "mcp__infra-actions__propose_plan",
       "mcp__infra-actions__get_plan",
@@ -41,6 +42,7 @@
       "mcp__infra-actions__set_guest_options",
       "mcp__infra-actions__enroll_guest",
       "mcp__infra-actions__power_guest",
+      "mcp__infra-actions__restart_container",
       "mcp__infra-actions__apply_plan",
       "mcp__infra-actions__cancel_plan",
       "mcp__infra-actions__rollback_plan"
@@ -52,9 +54,12 @@
       "NotebookEdit",
       "WebFetch",
       "WebSearch",
-      "Read",
       "Glob",
-      "Grep"
+      "Grep",
+      "Read(//proc/**)",
+      "Read(//workspace/**)",
+      "Read(//home/node/.claude/.credentials.json)",
+      "Read(//home/node/.claude.json)"
     ]
   },
   "hooks": {
@@ -65,6 +70,16 @@
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PROJECT_DIR}/.claude/hooks/auto-approve-docs.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR}/.claude/hooks/read-uploads-only.py\"",
             "timeout": 10
           }
         ]

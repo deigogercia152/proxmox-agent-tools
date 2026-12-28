@@ -4,6 +4,24 @@ Formato: una entrada por cambio visible para quien opera el runner. Lo más nuev
 
 ## Sin publicar (rama `feat/claude-unrestricted`)
 
+### Claude Code
+- Menos contexto: `read_docs` deja fuera `archivo/` (sigue accesible con `list_notes` y `read_note`), `logs` y `docker_logs` devuelven como mucho los últimos 20.000 caracteres, y las instrucciones del agente piden prefijos estrechos y salidas cortas.
+- Skill `improve` (`/improve`): el agente del contenedor deja propuestas de mejora o de skills nuevas en `documentacion/propuestas/`. Nunca edita sus skills ni sus permisos; se revisan y aplican desde el repo.
+
+### Diagnóstico y contenedores
+- `docker_logs` admite `since` y `until` (RFC3339 o una edad como `30m`) y `grep`, una cadena fija. Con `grep` busca en toda la ventana y devuelve las últimas `lines` líneas que coinciden, de stdout y stderr en orden. Los targets con un `ib-diag` antiguo siguen aceptando las llamadas sin estos parámetros.
+- `qbit_torrents(target, filter_category?, name_contains?)`, de solo lectura: un GET local a la API de qBittorrent desde el propio target, sin credenciales (`AuthSubnetWhitelist` confía en las redes locales). Devuelve nombre, hash, categoría, estado, progreso, `save_path` y `added_on`; nada más del torrent, ni trackers.
+- `preview_restart_container` → `restart_container`: reinicia un contenedor de los proyectos compose `arr-stack` u `onepacerr` (`RESTART_CONTAINER_PROJECTS`), con aprobación en cada llamada y sin snapshot de la VM. Se niega mientras un plan se aplica en ese target. Cada reinicio queda en `runner-data/containers/restarts.log`.
+- El operador lee los archivos que le adjuntas por Remote Control (`~/.claude/uploads/`) con `Read`, y ninguna otra ruta: el hook `read-uploads-only.py` niega el resto, y reglas `deny` para `/proc`, `/workspace` y el login lo respaldan.
+- Corregido: la imagen del operador instalaba `python3-minimal`, que no trae `json`, así que el hook que aprueba las notas de documentación fallaba siempre y Claude Code acababa pidiendo permiso. Ahora instala `python3`.
+
+### Versiones de imágenes
+- `image_tags` lee todas las páginas de etiquetas de ghcr.io. Antes solo leía las 100 primeras en orden alfabético y no encontraba las versiones nuevas (con Immich se quedaba en `v1.91.1`). Con imágenes muy grandes tarda más (Immich, unos 13 s) y, si pasa de 60.000 etiquetas, lo indica en `order`.
+
+### Crear VMs desde plantilla
+- Si `create_vm` falla después del clon (configuración o disco), el runner destruye ese clon y no deja una VM a medias. El 502 dice ahora qué paso falló (`clone`, `config`, `resize`, `start`), el error de Proxmox y qué se limpió. Si falla el arranque, la VM se queda configurada y parada.
+- `docs/proxmox-setup.md` da `SDN.Use` a todos los bridges de `ALLOWED_BRIDGES`. Un bridge permitido sin ese permiso hacía fallar la configuración con un 403.
+
 ### Planes
 - `ansible-playbook` corre en su propio grupo de procesos: al vencer un plazo o al cancelar se mata con sus `ssh`, y el plan termina `failed` con `failure: timeout` o `cancelled` sin reiniciar el runner.
 - Plazos configurables: `PLAN_APPLY_TIMEOUT_SECONDS` (3600), `PLAN_CHECK_TIMEOUT_SECONDS` (900) y `PLAN_TASK_TIMEOUT_SECONDS` (600, `task_timeout` de Ansible).

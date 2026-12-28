@@ -76,7 +76,7 @@ def test_settings_route_the_doc_writes_to_the_hook_and_not_to_ask_rules():
 
     settings = json.loads(SETTINGS.read_text())
     ask = settings["permissions"]["ask"]
-    (group,) = settings["hooks"]["PreToolUse"]
+    (group,) = [g for g in settings["hooks"]["PreToolUse"] if "auto-approve-docs.py" in g["hooks"][0]["command"]]
     for tool in ("create_doc_note", "update_doc_note", "apply_doc_batch"):
         # An ask rule would still prompt whatever the hook says, and an allow rule would skip it.
         assert TOOL + tool not in ask and TOOL + tool not in settings["permissions"]["allow"]
